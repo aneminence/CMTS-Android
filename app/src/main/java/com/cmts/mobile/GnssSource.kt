@@ -4,7 +4,11 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 
-enum class GnssSource { PHONE, EXTERNAL }
+enum class GnssSource(val setting: String, val label: String, val recordingSource: String) {
+    PHONE("phone", "手机 GNSS", "phone.gps"),
+    EXTERNAL("external", "外接 GNSS", "um982_usb"),
+    A576_UART("a576_uart2", "A576 板载 UART2", "a576_uart2"),
+}
 
 object GnssSourceSettings {
     const val PREFS = "gnss_source"
@@ -12,16 +16,13 @@ object GnssSourceSettings {
     const val CH344Q_VID = 0x1A86
     const val CH344Q_PID = 0x55D5
 
-    fun load(context: Context): GnssSource =
-        if (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "phone") == "external") {
-            GnssSource.EXTERNAL
-        } else {
-            GnssSource.PHONE
-        }
+    fun load(context: Context): GnssSource {
+        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        return GnssSource.entries.firstOrNull { it.setting == saved } ?: GnssSource.PHONE
+    }
 
     fun save(context: Context, source: GnssSource) {
-        val value = if (source == GnssSource.EXTERNAL) "external" else "phone"
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, value).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, source.setting).apply()
         Live.gnssSource = source
     }
 

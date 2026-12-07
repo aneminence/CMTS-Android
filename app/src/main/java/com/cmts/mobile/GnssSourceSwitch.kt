@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false, prominent: Boolean = false) {
     val source = Live.gnssSource
     val status = Live.gnssStatus
+    val hasA576Uart = remember { A576UartReader.isAvailable() }
     var expanded by remember { mutableStateOf(false) }
     val error = status.contains("拔出") || status.contains("拒绝") || status.contains("未检测") ||
         status.contains("失败") || status.contains("没有 USB") || status.contains("未发现")
@@ -28,7 +29,7 @@ fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifi
                 BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = if (prominent) 80.dp else if (compact) 52.dp else 48.dp), contentAlignment = Alignment.Center) {
                     val labelStyle = if (maxWidth < 144.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
                     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text(if (source == GnssSource.PHONE) "手机 GNSS" else "外接 GNSS", style = labelStyle, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                        Text(source.label, style = labelStyle, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                         Text(if (error) "异常 ▾" else "切换 ▾", style = MaterialTheme.typography.labelSmall, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -39,9 +40,9 @@ fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifi
                         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     HorizontalDivider()
                 }
-                listOf(GnssSource.PHONE to "手机 GNSS", GnssSource.EXTERNAL to "外接 GNSS").forEach { (choice, label) ->
+                GnssSource.entries.filter { it != GnssSource.A576_UART || hasA576Uart || source == it }.forEach { choice ->
                     DropdownMenuItem(
-                        text = { Text(label) },
+                        text = { Text(choice.label) },
                         leadingIcon = { RadioButton(selected = source == choice, onClick = null) },
                         onClick = { expanded = false; onSelect(choice) },
                     )

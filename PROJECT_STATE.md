@@ -7,6 +7,8 @@
 
 对照当前 `master` 源码整理。验收状态另行标明。
 
+- 「A576 板载 UART2」定位源支持本次核实的定昌 Android 14 固件。CMTS 使用 `/dev/ttyS2`（实际节点 `/dev/ttyDC2`），115200 8N1、无流控。用户实测模拟器行驶时，A576 客户端可显示行驶轨迹。后台持续收数和联网转发至 Windows 待联测。
+
 ## 已实现的主要功能
 
 - Standalone 采集：前台服务采集手机 GNSS / IMU / 气压，Compose 地图与浮动仪表面板，会话 CSV + `metadata.json`。

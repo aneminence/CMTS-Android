@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
    prefs.edit().putBoolean("requested", true).apply()
    previewPermissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
   }
-  if (GnssSourceSettings.load(this) == GnssSource.EXTERNAL) startExternalGnss()
+  if (Live.gnssSource != GnssSource.PHONE) startExternalGnss()
  }
  override fun onStop() {
   if (previewBound) unbindService(previewConnection)
@@ -264,9 +264,12 @@ class MainActivity : ComponentActivity() {
  }
 
  private fun selectGnssSource(source: GnssSource) {
+  val previous = Live.gnssSource
   GnssSourceSettings.save(this, source)
+  if (source == GnssSource.PHONE || (source != previous && previous != GnssSource.PHONE)) {
+   startService(CaptureService.releaseIntent(this, CaptureService.CLIENT_EXTERNAL_GNSS))
+  }
   if (source == GnssSource.PHONE) {
-   startService(CaptureService.releaseIntent(this, CaptureService.CLIENT_USB_GNSS))
    Live.gnssStatus = ""
   } else {
    startExternalGnss()
@@ -274,17 +277,23 @@ class MainActivity : ComponentActivity() {
  }
 
  private fun startExternalGnss() {
+  val source = Live.gnssSource
+  if (source == GnssSource.PHONE) return
   if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
    pendingExternalGnss = true
    Live.gnssStatus = "外接定位后台运行需要定位权限"
    permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
    return
   }
+  if (source == GnssSource.A576_UART) {
+   startForegroundService(CaptureService.acquireIntent(this, CaptureService.CLIENT_EXTERNAL_GNSS))
+   return
+  }
   val usb = getSystemService(UsbManager::class.java)
   val device = GnssSourceSettings.findUsbGnss(usb)
   if (device == null) {
    Live.gnssStatus = "未检测到外接 GNSS"
-   startForegroundService(CaptureService.acquireIntent(this, CaptureService.CLIENT_USB_GNSS))
+   startForegroundService(CaptureService.acquireIntent(this, CaptureService.CLIENT_EXTERNAL_GNSS))
    return
   }
   if (!usb.hasPermission(device)) {
@@ -305,7 +314,7 @@ class MainActivity : ComponentActivity() {
    }
    return
   }
-  startForegroundService(CaptureService.acquireIntent(this, CaptureService.CLIENT_USB_GNSS))
+  startForegroundService(CaptureService.acquireIntent(this, CaptureService.CLIENT_EXTERNAL_GNSS))
  }
 
  @OptIn(ExperimentalMaterial3Api::class)

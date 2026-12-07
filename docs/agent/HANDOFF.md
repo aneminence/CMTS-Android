@@ -1,6 +1,16 @@
 # 跨 Agent 交接
 
-更新：2026-11-17 Asia/Shanghai，CMTS · Android开发
+更新于 2026-12-07 Asia/Shanghai。
+
+## A576 UART2 本地验收版
+
+- 共享任务 `CMTS-20261207-8fecafafd5b7404f`，工作分支 `feature/a576-uart2-local`。用户授权本机验收，管理 #2 与 #3 保持现有看板状态。
+- 本机验收 APK 已覆盖安装到 A576，签名与原版本一致。正常定位源菜单可选「A576 板载 UART2」，应用进程持有 `/dev/ttyDC2`，实测配置为 115200 8N1、无流控。
+- 本机 `assembleDebug`、`testDebugUnitTest` 和 `lintDebug` 已通过。最终包实测 A576 UART2 → 手机 GNSS → A576 UART2 的文件描述符数量为 1 → 0 → 1，进程连续存活，界面提示手机 GPS provider 缺失。
+- 现有解析器校验了实际模拟器记录的 100 组 GGA/RMC。用户后续实测确认模拟器开始驾驶后，A576 的 CMTS Android 能显示行驶轨迹。
+- 管理 #4 下一段验证 Android 联网转发、CMTS-Win 接收和同场直接 SIL 对照。后台持续收数另需实机验证。
+
+## 2026-11-17 Android 开发交接
 
 ## 最近一次任务目标
 

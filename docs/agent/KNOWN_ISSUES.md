@@ -4,6 +4,11 @@
 
 ## 开放
 
+### A576 板载 UART2 固件范围
+
+- 实测为定昌 Android 14 userdebug，现场 SELinux 为 Permissive。固件提供 `/dev/ttyS2` → `/dev/ttyDC2` 和 `stty`。
+- 其他固件需复核节点、串口配置能力和应用进程权限。关联管理 #3。
+
 ### 高德底图上 20 Hz 轨迹呈锯齿
 
 - 状态：开放

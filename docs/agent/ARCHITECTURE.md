@@ -1,8 +1,6 @@
 # 架构与接口约定
 
-本文对照版本 0.1.7 源码。旧文件 `docs/architecture.md` 仍写「USB UM982 仅预留契约、当前未接入」，**已过时**，不要再按那份理解现状。
-
-架构未在本轮发生变化；只有实际代码结构或协议变化时才需要改本文。
+本文涵盖 0.1.8 和 A576 UART2 本地验收分支的定位输入。
 
 ## 核心模块及职责
 
@@ -11,8 +9,9 @@
 | 界面入口与浮动面板 | `MainActivity.kt` | Compose 主界面、横竖屏 Peek/半开/全屏、录制按钮与长按停止、定位源切换入口 |
 | 采集服务 | `CaptureService.kt` | 前台服务；在 HandlerThread 采集并写盘；主线程更新 `Live` 显示状态 |
 | 样本模型 | `Model.kt` | 统一 `Sample` 等数据结构；仍保留 `SensorDataSource` 扩展契约 |
-| 定位源 | `GnssSource.kt`、`NmeaParser.kt` | 手机 GNSS 或外接 UM982 NMEA；`NmeaFixAssembler` 同一 UTC 历元最多输出一次定位 |
+| 定位源 | `GnssSource.kt`、`NmeaParser.kt` | 手机 GNSS、外接 USB GNSS 或 A576 板载 UART2。`NmeaFixAssembler` 同一 UTC 历元最多输出一次定位 |
 | USB 串口 | `UsbSerialHub.kt`、`UsbSerialPorts.kt`、`UsbDebugActivity.kt` | CH344Q / CH340 共享会话；调试页与后台定位共用连接，应用不发送模块配置命令 |
+| 板载 UART2 | `A576UartReader.kt` | 识别本机已核实的 `/dev/ttyS2` → `/dev/ttyDC2`，使用固件 `stty` 配置 115200 8N1、无流控，后台线程轮询输入 |
 | 地图 | `MapScreen.kt`、`AmapScreen.kt`、`MapMath.kt`、`TrackRendering.kt` | Google 卫星瓦片按 WGS84 自绘；高德 SDK 仅作显示，用 `CoordinateConverter` 转 GCJ-02 |
 | 仪表与性能 | `Dashboard.kt`、`GgPlot.kt`、性能测试引擎 | 实时仪表（含录制/行驶时间与里程）、GG 图、连续计分、成绩表 |
 | 姿态 | `Attitude.kt`、`VehicleAttitudeEstimator.kt`、`AttitudePipeline.kt`、`AttitudeRecompute.kt` | 原系统旋转矢量姿态保留；实验估算并行输出 `estimate.*` |
@@ -24,6 +23,8 @@
 采集和写入在 HandlerThread，主线程更新显示。前台 location 服务由可见 Activity 发起；`START_NOT_STICKY`，避免进程恢复时未经用户操作重新采集。屏幕旋转不终止服务。WakeLock 在服务销毁时释放，系统强杀仍可能丢失尾部未刷盘数据。
 
 ## 模块依赖关系
+
+A576 输入由 `CaptureService` 获取和释放。串口字节进入 `NmeaLineBuffer` 和 `NmeaFixAssembler`，解出的定位采用现有 `phone.gps` 样本通道，记录来源为 `a576_uart2`。GGA 质量码 8 的板载输入在界面显示为模拟定位。切换手机定位时，服务先核实系统提供 GPS provider。
 
 `MainActivity` / Dashboard 观察进程内 `Live` 状态，不直接写原始传感器。`CaptureService` 是采集、写盘、对外接 GNSS 与远程样本的中心。远程和性能测试从采集侧取数，不另开一套定位源。Windows 客户端不在本仓库，只通过局域网协议与导出文件交互。
 
