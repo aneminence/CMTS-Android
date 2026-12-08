@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
    busy = false
   }
  }
- private val exportVbo = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+ private val exportVbo = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
   val prepared = preparedVbo
   if(uri != null && prepared != null) job { withContext(Dispatchers.IO) {
    requireNotNull(contentResolver.openOutputStream(uri)).use { out -> prepared.inputStream().use { it.copyTo(out) } }
