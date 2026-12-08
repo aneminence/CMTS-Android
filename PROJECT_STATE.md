@@ -1,13 +1,14 @@
 # 项目状态
 
 - 仓库：https://github.com/aneminence/CMTS-Android ，本地目录 `CMTS-Android`
-- 当前软件版本：`0.1.8` / `versionCode` 9，包名 `com.cmts.mobile`，显示名 CMTS
-- 默认分支：`master`（0.1.8 已推主线；标签与 GitHub Release 为 v0.1.8）
-- 最近一次更新：2026-11-27 Asia/Shanghai，CMTS · Android开发（发布 0.1.8 Release）
+- 当前软件版本：`0.1.9` / `versionCode` 10，包名 `com.cmts.mobile`，显示名 CMTS
+- 默认分支：`master`（0.1.9 已推主线；标签与 GitHub Release 为 v0.1.9）
+- 最近一次更新：2026-12-08 Asia/Shanghai，CMTS · Android开发（发布 0.1.9 Release）
 
 对照当前 `master` 源码整理。验收状态另行标明。
 
 - 「A576 板载 UART2」定位源支持本次核实的定昌 Android 14 固件。CMTS 使用 `/dev/ttyS2`（实际节点 `/dev/ttyDC2`），115200 8N1、无流控。用户实测模拟器行驶时，A576 客户端可显示行驶轨迹。后台持续收数和联网转发至 Windows 待联测。
+- 0.1.9 包含 A576 UART2 定位源与 VBO 导出后缀修复：记录页 VBO 经系统文件选择器（SAF）导出时使用 `CreateDocument("*/*")`，保留建议名的 `.vbo` 后缀，不再被改成 `.bin`；USB 调试页原始 `.bin` 导出不变。真机 / 微信导出后缀本轮未复测。
 
 ## 已实现的主要功能
 

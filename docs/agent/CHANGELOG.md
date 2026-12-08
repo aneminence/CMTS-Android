@@ -2,6 +2,15 @@
 
 按时间倒序。历史条目保留各版发布和交接时的验证记录。
 
+## 2026-12-08 — 0.1.9 / versionCode 10
+
+- 执行来源：用户在 CMTS客户端开发群要求把最新状态推送到 GitHub、更新 README 并注明更新内容，功能有更新时版本号末位升一；CMTS · Android开发执行。
+- 功能名称：A576 板载 UART2 定位源；VBO SAF 导出保留 `.vbo` 后缀。
+- 修改内容：汇总 `0ad3957`（新增「A576 板载 UART2」定位源，复用前台服务与 NMEA 解析）与 `78c10a4`（VBO 导出改用 `CreateDocument("*/*")`，避免系统文件选择器 / 微信把建议名 `.vbo` 改成 `.bin`；USB 调试页原始 `.bin` 导出不变）。版本 `versionName 0.1.9` / `versionCode` 10。
+- 涉及文件：`app/build.gradle.kts`、`README.md`、`PROJECT_STATE.md`、`docs/agent/CHANGELOG.md`、`docs/agent/HANDOFF.md`。本地未提交的 `AGENTS.md` 改动不纳入本次发布。
+- 验证结果：P16 上 `assembleDebug` 通过，输出 APK 元数据 `versionName 0.1.9` / `versionCode` 10；`--rerun-tasks testDebugUnitTest lintDebug` 实际重跑，36 个测试套件共 176 项单元测试，0 失败、0 错误、0 跳过；Lint 0 errors、26 warnings、6 hints。VBO 导出后缀与本版真机安装本轮未复测；**未宣称室外实车验收通过**。
+- 兼容性影响：不改远程协议与数据格式；记录页 VBO 导出文件内容不变，仅修复文件名后缀。
+
 ## 2026-12-07 — A576 UART2 本地验收版
 
 - 新增「A576 板载 UART2」定位源，复用现有前台服务和 NMEA 解析。设备节点与采集状态显示在定位入口。

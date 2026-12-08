@@ -1,6 +1,14 @@
 # 跨 Agent 交接
 
-更新于 2026-12-07 Asia/Shanghai。
+更新于 2026-12-08 Asia/Shanghai。
+
+## 0.1.9 发布（2026-12-08）
+
+- 版本 `versionName 0.1.9` / `versionCode` 10；标签 `v0.1.9`。
+- 相比 0.1.8 的功能更新：① 新增定位源「A576 板载 UART2」（`0ad3957`）；② 修复记录页 VBO 经 SAF 导出时后缀被改成 `.bin`，改为 `CreateDocument("*/*")` 保留 `.vbo`（`78c10a4`）。
+- 已更新 `README.md`（当前版本、简介、Features 0.1.9、定位源、导出、Changelog 0.1.9）、`PROJECT_STATE.md`、`docs/agent/CHANGELOG.md`。
+- 构建与测试结果见 `docs/agent/CHANGELOG.md` 2026-12-08 条目。
+- 待用户复测：真机 / 微信导出 VBO 的后缀是否保持 `.vbo`；本版真机覆盖安装。**未宣称室外实车验收通过**。
 
 ## A576 UART2 本地验收版
 
