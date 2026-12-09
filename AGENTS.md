@@ -32,25 +32,7 @@
 - 未经用户明确授权，不得提交、合并或推送。
 - 禁止 `git reset --hard`、`git clean`、强制推送等可能破坏他人工作区的操作，除非用户明确授权且已确认不会丢掉其他 Agent 的未提交修改。
 
-## 构建（PowerShell，仓库根目录）
-
-```powershell
-$env:JAVA_HOME='C:/Program Files/Android/Android Studio/jbr'
-./gradlew.bat --offline --console=plain assembleDebug testDebugUnitTest lintDebug
-```
-
-需要代理时：`127.0.0.1:7897`（见 `scripts/Verify.ps1 -ProxyHost ...`）。
-
-## Git / 机密
-
-永远不要提交：`local.properties`、`.toolchain/`、`evidence/`、`*.apk`/`*.aab`、`.idea/`、`.kotlin/`、构建产物。
-
-## 产品事实（不要在文档里“纠正”）
-
-- UI：Jetpack Compose；地图在浮动底栏下方；深色 + 香槟金 `#D4AF37`。
-- 车辆坐标（屏幕朝上，手机顶部朝车头）：`X=device.Y`，`Y=-device.X`，`Z=device.Z`。
-- IMU 请求周期约 10000 µs（约 100 Hz 意图）；手机实测平均约 106.7 Hz — 不是硬 100 Hz，也不是 GNSS 速率。
-- VBO 是 GNSS 定时行，车辆 IMU 取不晚于该行且不超过 200 ms 的样本；完整保真正文在 CSV。
+构建、Lint、单测入口见 [Verify.ps1](scripts/Verify.ps1)。数据契约见 [数据格式](docs/data-format.md)。手机 IMU 频率实测见 [原始交接](docs/GROKBOT_HANDOFF_2026-11-04.md)。凭据和私人采样留在本机受控目录。
 
 ## 工作记录维护
 

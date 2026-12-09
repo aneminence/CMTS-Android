@@ -12,7 +12,7 @@ velocity km/h、lat 北正角分、long 西正角分（东经为负）、height 
 每条有效 GNSS 回调生成一行；Vehicle_Acc_X/Y/Z 为含重力 m/s²，Vehicle_Gyro_X/Y/Z 为 deg/s，
 Vehicle_Roll/Pitch/Yaw 为度（车辆坐标：X前/Y左/Z上；右手：正横滚=左侧抬起，正俯仰=车头向下，正偏航=自磁北向左，约±180°）。
 车辆通道取不晚于 GNSS 样本且不超过 200ms 的最新 vehicle.* 值；缺失/过旧写 NaN，不填零。
-老会话无 vehicle.* 时车辆通道为 NaN。保留单调时间、UTC、定位精度及模拟标志扩展列。
+保留单调时间、UTC、定位精度及模拟标志扩展列。
 没有 GNSS 的会话不会生成 VBO，仍能导出原始 ZIP。高频 IMU、原始质量信息和元数据以 ZIP 为完整记录。
 
 导入按 [column names] 映射通道，显示标准 VBO 轨迹及逐样本原始通道。
