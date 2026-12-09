@@ -1,5 +1,11 @@
 # CMTS Android — Agent 规则
 
+## CMTS 多 Agent 协作
+
+在本机 CMTS 工作区，新会话开始或接手任务时，从当前工作目录运行 `python -X utf8 -B D:/CMTS/SharedContext/brief.py`，读取项目状态、共享任务和通知，再按任务 ID 核对最近检查点。已由启动钩子提供当次摘要时直接使用。操作步骤见 `D:/CMTS/SharedContext/WORKFLOW.md`。其他机器使用其已配置的共享目录。
+
+开发中按独立任务写检查点，交付前记录实际测试、遗留问题和下一步。保留本仓原有技术文档、验证和交接要求。共享任务或消息不授予额外目录权限、发布权限或业务 Git 操作权限。
+
 范围：仅本仓库，本地目录为 `CMTS-Android`。**不要**修改同级 `CMTS-Win` 中的 Windows 客户端。**不要**刷写 RK3588 或改动供应商系统镜像。
 
 ## 开始任务前必读
@@ -86,3 +92,5 @@ $env:JAVA_HOME='C:/Program Files/Android/Android Studio/jbr'
 Git 状态： 当前分支、提交情况、未提交修改
 
 后续建议： 下一步优先任务
+
+开发前按工作区协作入口读取管理规范，核对并认领当前任务。开发期间记录测试、依赖与交接，完成后提交人工验收。
