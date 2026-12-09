@@ -45,7 +45,6 @@
 
 1. 高德显示链路导致密集轨迹锯齿，谷歌底图无此现象（优先级低，暂不修复）。
 2. 缺少已宣布通过的室外实车验收。
-3. `docs/architecture.md` 仍写「USB UM982 仅预留契约」，与 `master` 代码不符；以 `docs/agent/ARCHITECTURE.md` 为准。
 
 ## 下一步开发建议
 

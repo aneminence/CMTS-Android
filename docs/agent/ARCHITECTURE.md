@@ -35,7 +35,6 @@ A576 输入由 `CaptureService` 获取和释放。串口字节进入 `NmeaLineBu
 - `stream.sample` 推送 `phone.*` / `vehicle.*`；安装归零开启时 `vehicle.*` 按 `mountZero` 变换后再推。实验姿态为附加的 `estimate.attitude` / `estimate.status`，**不得替换**既有 `vehicle.attitude`。
 - 录制暂停不会单独出现在远程状态里，`Live.running` 在暂停期间仍为 true。
 - 本地会话：`metadata.json` + `samples.csv`，正常关闭后有 `closed.marker`。坐标记录与导出保持 WGS84。CSV / VBO 通道说明见 `docs/data-format.md`。
-- VBO：每条有效 GNSS 一行；车辆 IMU 取不超过 200 ms 的最近 `vehicle.*`；无 GNSS 的会话不生成 VBO。
 
 ## 关键接口与约定
 

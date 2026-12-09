@@ -6,7 +6,7 @@
 
 | 文档 | 职责 |
 |------|------|
-| [AGENTS.md](AGENTS.md) | Agent 规则、硬性边界、文档维护与交付格式 |
+| [AGENTS.md](AGENTS.md) | 协作、验证阶段和人工判断 |
 | [PROJECT_STATE.md](PROJECT_STATE.md) | 当前版本、已实现 / 未验证、主要问题和下一步 |
 | [docs/agent/HANDOFF.md](docs/agent/HANDOFF.md) | 最近交接：已完成 / 未完成 / 接手注意 |
 | [docs/agent/CHANGELOG.md](docs/agent/CHANGELOG.md) | 功能与重要修改（时间倒序） |
@@ -44,7 +44,6 @@
 | 文档 | 说明 |
 |------|------|
 | [docs/data-format.md](docs/data-format.md) | CSV / VBO / metadata 通道 |
-| [docs/architecture.md](docs/architecture.md) | 旧架构短文，部分过时，以 `docs/agent/ARCHITECTURE.md` 为准 |
 | [docs/development.md](docs/development.md) | 开发笔记 |
 | [docs/toolchain.md](docs/toolchain.md) 及 upgrade/validation | 工具链历史 |
 | [docs/windows-compatibility.md](docs/windows-compatibility.md) | Windows 对读注意事项（导入仍未完全核对） |
@@ -57,25 +56,6 @@
 ## 过时叙述（保留文件，不再当作当前状态）
 
 `docs/map-dashboard-progress.md`、`docs/dashboard-mapping.md`、`docs/test-report.md` 已被后续交接取代。
-
-## 代码地图（app）
-
-| 区域 | 文件 |
-|------|------|
-| 入口 / 面板 | `MainActivity.kt` |
-| 地图 | `MapScreen.kt`、`AmapScreen.kt`、`MapMath.kt`、`TrackRendering.kt` |
-| 采集 | `CaptureService.kt` |
-| 定位 / NMEA / USB | `GnssSource.kt`、`NmeaParser.kt`、`UsbSerialHub.kt`、`UsbDebugActivity.kt` |
-| 姿态 / 车辆 | `Attitude.kt`、`VehicleAttitudeEstimator.kt`、`AttitudePipeline.kt` |
-| 仪表 / 性能 / GG | `Dashboard.kt`、`GgPlot.kt`、`Model.kt` |
-| 行程计量 | `TripMetrics.kt`、`SessionCatalog.kt` |
-| 记录 / VBO / 回放 | `RecordsScreen.kt`、`Vbo.kt`、`Kml.kt`、`Replay.kt` |
-| 远程 | `remote/*` |
-| 测试 | `app/src/test/java/com/cmts/mobile/*Test.kt` |
-
-## 仅本地（gitignored）
-
-`evidence/`、`local.properties`、`.toolchain/`、`**/build/`、`*.apk`
 
 ## 仓库外
 
