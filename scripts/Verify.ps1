@@ -1,4 +1,4 @@
-param([string]$Serial, [ValidateSet('emulator','phone','rk3588')][string]$DeviceClass = 'emulator', [string]$JavaHome = 'C:/Program Files/Android/Android Studio/jbr', [string]$ProxyHost, [int]$ProxyPort = 7897)
+param([string]$Serial, [ValidateSet('emulator','phone','rk3588')][string]$DeviceClass = 'emulator', [string]$JavaHome = 'C:/Program Files/Android/Android Studio/jbr', [string]$ProxyHost, [int]$ProxyPort = 7897, [string]$Python = 'python', [switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -16,7 +16,11 @@ try {
         if (Test-Path './gradlew.bat') { $runner = './gradlew.bat' }
         elseif ($gradle) { $runner = $gradle.Source }
         else { throw 'Gradle Wrapper missing; restore project wrapper files.' }
-        & $runner --no-daemon --console=plain testDebugUnitTest lintDebug assembleDebug
+        & $Python -B scripts/check_repository.py
+        if ($LASTEXITCODE -ne 0) { throw 'Repository input check failed' }
+        $gradleArgs = @('--no-daemon', '--console=plain', 'testDebugUnitTest', 'lintDebug', 'assembleDebug')
+        if ($Offline) { $gradleArgs = @('--offline') + $gradleArgs }
+        & $runner @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw 'Build/test/lint failed' }
         Copy-Item './app/build/outputs/apk/debug/app-debug.apk' $evidence
         Copy-Item './app/build/reports' "$evidence/reports" -Recurse

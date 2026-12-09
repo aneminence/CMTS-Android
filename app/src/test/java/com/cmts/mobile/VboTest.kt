@@ -28,6 +28,27 @@ class VboTest {
   assertTrue(data.rows[0][data.columns.indexOf("Vehicle_Pitch")].isNaN())
   assertEquals(1.0, data.rows[0].last(), 0.0)
  }
+ @Test fun vehicleColumnsUseOnlyNonFutureSamplesAtMost200MillisecondsOld() {
+  val session = temp.newFolder()
+  File(session, "closed.marker").writeText("closed")
+  File(session, "samples.csv").writeText(
+   "header\n" +
+    "1,vehicle.accel,1000000000,1000000000,,accuracy_3,1,2,3\n" +
+    "2,phone.gps,1200000000,1200000000,1704067200000,MOCK,30,120,10,10,90,2,3\n" +
+    "3,phone.gps,1200000001,1200000001,1704067200001,MOCK,30,120,10,10,90,2,3\n" +
+    "4,vehicle.accel,1400000000,1400000000,,accuracy_3,4,5,6\n" +
+    "5,phone.gps,1399999999,1399999999,1704067200199,MOCK,30,120,10,10,90,2,3\n" +
+    "6,phone.gps,1400000000,1400000000,1704067200200,MOCK,30,120,10,10,90,2,3\n"
+  )
+  val out = StringWriter()
+  assertEquals(4, Vbo.export(session, out))
+  val data = Vbo.read(out.toString().reader())
+  val x = data.columns.indexOf("Vehicle_Acc_X")
+  assertEquals(1.0, data.rows[0][x], 0.0)
+  assertTrue(data.rows[1][x].isNaN())
+  assertTrue(data.rows[2][x].isNaN())
+  assertEquals(4.0, data.rows[3][x], 0.0)
+ }
  @Test(expected = IllegalArgumentException::class) fun rejectsNoGnssExport() {
   val session = temp.newFolder(); File(session,"closed.marker").writeText(""); File(session,"samples.csv").writeText("header\n")
   Vbo.export(session, StringWriter())

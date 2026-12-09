@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class NmeaParserTest {
     private fun sentence(body: String): String {
@@ -272,5 +273,27 @@ class GnssSourceLogicTest {
         val update = assembler.onLine(voidGga)
         assertTrue(update.any { it is NmeaUpdate.NoFix })
         assertTrue(update.none { it is NmeaUpdate.Fix })
+    }
+
+    @Test fun rmcUtcRejectsInvalidCalendarValuesAndFormats() {
+        for (date in listOf("290201", "310426", "091226extra", "٠٩١٢٢٦")) {
+            assertNull(date, NmeaParser.parseUtc("120000", date))
+        }
+        for (time in listOf("240000", "126000", "235960", "1234NaN", "120000.", "120000.1e0", "120000.١")) {
+            assertNull(time, NmeaParser.parseUtc(time, "091226"))
+        }
+        assertEquals(Instant.parse("2000-02-29T10:23:45Z").toEpochMilli(), NmeaParser.parseUtc("102345", "290200"))
+    }
+
+    @Test fun rmcUtcTruncatesFractionAndKeepsValidFixWithoutUtc() {
+        assertEquals(Instant.parse("1980-01-01T18:48:59.001Z").toEpochMilli(), NmeaParser.parseUtc("184859.0019", "010180"))
+        assertEquals(Instant.parse("2079-12-31T18:48:59.100Z").toEpochMilli(), NmeaParser.parseUtc("184859.1", "311279"))
+
+        val fields = listOf("120000.005", "A", "3113.824", "N", "12128.422", "E", "10", "90", "091226")
+        val valid = NmeaParser.parseRmc(fields)!!
+        val invalid = NmeaParser.parseRmc(fields.dropLast(1) + "310226")!!
+        assertEquals(Instant.parse("2026-12-09T12:00:00.005Z").toEpochMilli(), valid.utcMillis)
+        assertTrue(invalid.hasPosition)
+        assertEquals(valid.copy(utcMillis = null), invalid)
     }
 }

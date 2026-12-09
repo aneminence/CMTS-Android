@@ -1,5 +1,9 @@
 package com.cmts.mobile
 
+import java.time.DateTimeException
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+
 /**
  * Pure NMEA-0183 helpers. Invalid or empty sentences never become a fix.
  * Coordinates are only produced from checksum-valid GGA (quality > 0) or RMC (status A).
@@ -118,21 +122,26 @@ object NmeaParser {
         fields.getOrNull(2)?.toIntOrNull()?.takeIf { it >= 0 }
 
     fun parseUtc(hms: String, dmy: String): Long? {
-        if (hms.length < 6 || dmy.length < 6) return null
-        val hour = hms.substring(0, 2).toIntOrNull() ?: return null
-        val minute = hms.substring(2, 4).toIntOrNull() ?: return null
-        val second = hms.substring(4).toDoubleOrNull() ?: return null
-        val day = dmy.substring(0, 2).toIntOrNull() ?: return null
-        val month = dmy.substring(2, 4).toIntOrNull() ?: return null
-        val year2 = dmy.substring(4, 6).toIntOrNull() ?: return null
-        if (hour !in 0..23 || minute !in 0..59 || second < 0.0 || second >= 60.0) return null
-        if (day !in 1..31 || month !in 1..12) return null
+        if (dmy.length != 6 || dmy.any { it !in '0'..'9' }) return null
+        if (hms.length < 6 || hms.take(6).any { it !in '0'..'9' }) return null
+        val suffix = hms.drop(6)
+        if (suffix.isNotEmpty() &&
+            (suffix.length == 1 || suffix[0] != '.' || suffix.drop(1).any { it !in '0'..'9' })) return null
+
+        val hour = hms.substring(0, 2).toInt()
+        val minute = hms.substring(2, 4).toInt()
+        val second = hms.substring(4, 6).toInt()
+        val day = dmy.substring(0, 2).toInt()
+        val month = dmy.substring(2, 4).toInt()
+        val year2 = dmy.substring(4, 6).toInt()
         val year = if (year2 >= 80) 1900 + year2 else 2000 + year2
-        val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
-        calendar.clear()
-        calendar.set(year, month - 1, day, hour, minute, second.toInt())
-        calendar.set(java.util.Calendar.MILLISECOND, ((second - second.toInt()) * 1000.0).toInt())
-        return calendar.timeInMillis
+        val millis = suffix.drop(1).take(3).padEnd(3, '0').toInt()
+        return try {
+            LocalDateTime.of(year, month, day, hour, minute, second, millis * 1_000_000)
+                .toInstant(ZoneOffset.UTC).toEpochMilli()
+        } catch (_: DateTimeException) {
+            null
+        }
     }
 }
 
