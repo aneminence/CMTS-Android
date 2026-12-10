@@ -86,3 +86,7 @@ $env:JAVA_HOME='C:/Program Files/Android/Android Studio/jbr'
 Git 状态： 当前分支、提交情况、未提交修改
 
 后续建议： 下一步优先任务
+
+## 共享构建与存储
+
+日常构建和验证共用 Gradle 缓存、`app/build/outputs/apk/debug/app-debug.apk` 和 `app/build/reports/`。禁止向每次验收目录全量复制 APK、依赖、构建树或报告。带设备序列号运行 `scripts/Verify.ps1` 时按场次记录设备日志及 APK 的 SHA-256。需要留存安装包时显式交付，日常本地归档只保留最近一版；实机原始资料按其归属单独管理。

@@ -17,3 +17,9 @@ captures/
 
 # Runtime evidence and large local artifacts (keep local only)
 evidence/
+
+# Local work and verification output
+/.scratch/
+/.artifacts/
+/.worktrees/
+.env
