@@ -1,4 +1,4 @@
-param([string]$Serial, [ValidateSet('emulator','phone','rk3588')][string]$DeviceClass = 'emulator', [string]$JavaHome = 'C:/Program Files/Android/Android Studio/jbr', [string]$ProxyHost, [int]$ProxyPort = 7897, [string]$Python = 'python', [switch]$Offline)
+param([string]$Serial, [ValidateSet('emulator','phone','rk3588')][string]$DeviceClass = 'emulator', [string]$JavaHome = 'C:/Program Files/Android/Android Studio/jbr', [string]$ProxyHost, [int]$ProxyPort = 7897, [string]$Python = 'python', [switch]$Offline, [string]$AcceptedApk)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $evidence = $null
@@ -41,6 +41,9 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Launch failed' }
             & $adb -s $Serial logcat -d -t 500 | Out-File "$evidence/logcat.txt"
             'Install/launch commands executed; interactive acquisition acceptance remains REQUIRED.' | Out-File "$evidence/verification.txt"
+        }
+        if ($AcceptedApk) {
+            & "$PSScriptRoot/Accept-Apk.ps1" -Apk $AcceptedApk
         }
     } finally { Pop-Location }
 } catch {

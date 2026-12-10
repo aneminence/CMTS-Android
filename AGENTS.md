@@ -90,3 +90,6 @@ Git 状态： 当前分支、提交情况、未提交修改
 ## 共享构建与存储
 
 日常构建和验证共用 Gradle 缓存、`app/build/outputs/apk/debug/app-debug.apk` 和 `app/build/reports/`。禁止向每次验收目录全量复制 APK、依赖、构建树或报告。带设备序列号运行 `scripts/Verify.ps1` 时按场次记录设备日志及 APK 的 SHA-256。需要留存安装包时显式交付，日常本地归档只保留最近一版；实机原始资料按其归属单独管理。
+
+- 验收结束立即清理从手机导出的整机或应用数据包（如 `s23-app-data.tar`）、临时 APK 与 `apk_chunks` 分片。禁止将这些调试产物留存在 `.artifacts/` 或 `.scratch/`。
+- 签名 APK 完成人工验收后执行 `./scripts/Verify.ps1 -AcceptedApk <已验收APK路径>`。脚本复核签名、应用 ID 和版本号，默认仅保留当前一份，同时移除托管发布目录和验收目录里该应用的旧 APK 与过渡调试包。本机保留上限为两个版本。日常构建直接使用 Gradle 的增量输出。
