@@ -149,7 +149,7 @@ data class NmeaFix(
 )
 
 sealed class NmeaUpdate {
-    data class Fix(val fix: NmeaFix) : NmeaUpdate()
+    data class Fix(val fix: NmeaFix, val receivedNanos: Long) : NmeaUpdate()
     data class NoFix(val reason: String) : NmeaUpdate()
     data object Ignored : NmeaUpdate()
 }
@@ -226,13 +226,19 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         }
     }
 
+    /** Reads the current fix while leaving it available to the live stream. */
+    fun pendingFix(): NmeaUpdate.Fix? {
+        val current = epoch ?: return null
+        if (current.emitted) return null
+        val fix = buildFix(current) ?: return null
+        return NmeaUpdate.Fix(fix, current.firstNanos)
+    }
+
     /** Emits a pending GGA-only or RMC-only epoch. Safe to call at stream end. */
     fun flush(): List<NmeaUpdate> {
-        val current = epoch ?: return emptyList()
-        if (current.emitted) return emptyList()
-        val fix = buildFix(current) ?: return emptyList()
-        current.emitted = true
-        return listOf(NmeaUpdate.Fix(fix))
+        val fix = pendingFix() ?: return emptyList()
+        epoch?.emitted = true
+        return listOf(fix)
     }
 
     private fun epochKey(utcHms: String, now: Long): String {
@@ -245,12 +251,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
     private fun enterEpoch(key: String, now: Long, out: MutableList<NmeaUpdate>): Epoch {
         val current = epoch
         if (current != null && current.key == key) return current
-        if (current != null && !current.emitted) {
-            buildFix(current)?.let {
-                current.emitted = true
-                out += NmeaUpdate.Fix(it)
-            }
-        }
+        out += flush()
         return Epoch(key, now).also { epoch = it }
     }
 
@@ -259,7 +260,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         if (epoch.gga == null || epoch.rmc == null) return null
         val fix = buildFix(epoch) ?: return null
         epoch.emitted = true
-        return NmeaUpdate.Fix(fix)
+        return NmeaUpdate.Fix(fix, epoch.firstNanos)
     }
 
     private fun visibleCount(): Int? {

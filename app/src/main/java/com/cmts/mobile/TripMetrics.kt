@@ -61,6 +61,7 @@ object TripMetrics {
 
         fun markDistanceIncomplete() {
             evidenceComplete = false
+            previous = null
         }
 
         fun reset() {
@@ -73,18 +74,23 @@ object TripMetrics {
         }
 
         fun onFix(timeNs: Long, speedMps: Double?, positionValid: Boolean = true) {
-            if (firstFixNs == null) firstFixNs = timeNs
-            val previousTime = previous?.timeNs
-            val speedValid = speedMps != null && speedMps.isFinite() && speedMps >= 0.0
-            if (!speedValid || !positionValid ||
-                (previousTime != null && (timeNs <= previousTime || timeNs - previousTime > MAX_INTERVAL_NS))) {
+            if (!positionValid || speedMps == null || !speedMps.isFinite() || speedMps < 0.0) {
                 markDistanceIncomplete()
+                return
             }
-            if (speedValid && speedMps >= MOVING_SPEED_THRESHOLD_MPS) allBelowThreshold = false
-            val added = integrate(listOfNotNull(previous, SpeedFix(timeNs, speedMps)), 0L)
+            val previousTime = previous?.timeNs
+            if (previousTime != null && timeNs <= previousTime) {
+                evidenceComplete = false
+                return
+            }
+            if (previousTime != null && timeNs - previousTime > MAX_INTERVAL_NS) markDistanceIncomplete()
+            if (firstFixNs == null) firstFixNs = timeNs
+            if (speedMps >= MOVING_SPEED_THRESHOLD_MPS) allBelowThreshold = false
+            val fix = SpeedFix(timeNs, speedMps)
+            val added = integrate(listOfNotNull(previous, fix), 0L)
             movingDurationNs += added.movingDurationNs
             distanceMeters += added.distanceMeters
-            previous = SpeedFix(timeNs, speedMps)
+            previous = fix
         }
 
         fun snapshot(recordingDurationNs: Long, recordingStartNs: Long? = null): Snapshot {

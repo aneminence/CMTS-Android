@@ -9,6 +9,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 
 class RecordingFinalizationTest {
     @get:Rule val temp = TemporaryFolder()
@@ -72,7 +76,8 @@ class RecordingFinalizationTest {
         val parked = File(root, "parked").apply { mkdir() }
         File(parked, "metadata.json").writeText(JSONObject().put("status", "incomplete").toString())
         File(parked, "samples.csv").writeText(SessionCsvWriter.HEADER + "\n" + zero.mapIndexed { i, (t, v) ->
-            Sample("phone.gps", start + t * sec, null, listOf(39.0, 117.0, null, v)).csv(i + 1L, start + t * sec)
+            Sample("phone.gps", start + t * sec, null, listOf(39.0, 117.0, null, v, null, null, null, null))
+                .csv(i + 1L, start + t * sec)
         }.joinToString("\n", postfix = "\n"))
         assertEquals(RecordingFinalization.Outcome.DISCARDED_STATIONARY,
             RecordingFinalization.close(root, parked, stationary, 1_000L, 3L) {})
@@ -145,6 +150,124 @@ class RecordingFinalizationTest {
         assertTrue(raw.readText().endsWith("corrupt-row\n"))
     }
 
+    @Test fun stationaryCandidateWithTruncatedLastSampleRetainsRawBytes() {
+        val root = temp.newFolder("sessions")
+        val stationary = classify(listOf(0L to 0.0, 1L to 0.0), 1)
+        val completeGpsRows = (0L..1L).joinToString("\n", postfix = "\n") { offset ->
+            val time = start + offset * sec
+            Sample("phone.gps", time, null, listOf(39.0, 117.0, null, 0.0, null, null, null, null))
+                .csv(offset + 1L, time)
+        }
+        val incompleteRows = listOf(
+            "3,phone.accel,21000000000,21000000000,,ok,1.2\n",
+            "3,phone.accel,21000000000,21000000000,,ok,1.2,0.0,9.8",
+        )
+        incompleteRows.forEachIndexed { i, lastRow ->
+            val dir = File(root, "truncated-$i").apply { mkdir() }
+            File(dir, "metadata.json").writeText(JSONObject().put("status", "incomplete").toString())
+            val csv = File(dir, "samples.csv")
+            val original = "${SessionCsvWriter.HEADER}\n$completeGpsRows$lastRow".toByteArray()
+            csv.writeBytes(original)
+
+            assertEquals(RecordingFinalization.Outcome.SAVED_INSUFFICIENT,
+                RecordingFinalization.close(root, dir, stationary, 1_000L, 3L) {})
+            assertArrayEquals(original, csv.readBytes())
+        }
+    }
+
+    @Test fun finalRmcIsAvailableAtStopWithoutConsumingTheLiveEpoch() {
+        fun sentence(body: String) = "$" + body + "*" + "%02X".format(body.fold(0) { crc, c -> crc xor c.code })
+        var now = start
+        val parser = NmeaFixAssembler { now }
+        fun rmc(index: Int, knots: String) = parser.onLine(
+            sentence("GNRMC,12000$index.0,A,3900.0000,N,11700.0000,E,$knots,90.0,121226,,,A"),
+        )
+
+        assertTrue(rmc(0, "0").isEmpty())
+        now += sec
+        val first = rmc(1, "0").filterIsInstance<NmeaUpdate.Fix>().single()
+        assertEquals(start, first.receivedNanos)
+        now += sec
+        val second = rmc(2, "19.44").filterIsInstance<NmeaUpdate.Fix>().single()
+        val stopped = now + 400_000_000L
+        now = stopped
+        val tail = checkNotNull(parser.pendingFix())
+        assertEquals(start + 2 * sec, tail.receivedNanos)
+        val trip = TripMetrics.Accumulator()
+        listOf(first, second, tail).forEach { trip.onFix(it.receivedNanos, it.fix.speedMps) }
+        assertEquals(TripMetrics.DistanceStatus.MEASURED, trip.snapshot(stopped - start, start).distanceStatus)
+
+        val merged = parser.onLine(sentence("GNGGA,120002.0,3900.0000,N,11700.0000,E,4,15,0.5,5.0,M,0.0,M,,"))
+            .filterIsInstance<NmeaUpdate.Fix>().single()
+        assertEquals(5.0, merged.fix.altitudeM!!, 0.0)
+        assertEquals(tail.fix.speedMps, merged.fix.speedMps)
+        assertNull(parser.pendingFix())
+    }
+
+    @Test fun finalizationWaitsForWriterOnWorkerAndUsesTheStopSnapshot() {
+        val root = temp.newFolder("sessions")
+        val dir = File(root, "parked").apply { mkdir() }
+        val csv = File(dir, "samples.csv")
+        File(dir, "metadata.json").writeText(JSONObject().put("status", "incomplete").toString())
+        val writerStarted = CountDownLatch(1)
+        val allowWrite = CountDownLatch(1)
+        val writer = SessionCsvWriter(csv.bufferedWriter(), {
+            writerStarted.countDown()
+            check(allowWrite.await(5, SECONDS))
+            32L * 1024 * 1024
+        }, {})
+        val finished = CompletableFuture<RecordingFinalization.Outcome>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val trip = TripMetrics.Accumulator()
+            repeat(2) { i ->
+                val time = start + i * sec
+                val sample = Sample("phone.gps", time, null, listOf(39.0, 117.0, null, 0.0, null, null, null, null))
+                writer.append(sample, i + 1L, time)
+                trip.onFix(time, 0.0)
+            }
+            writer.append(Sample("phone.accel", start + sec, null, listOf(0.0, 0.0, 9.80665)), 3L, start + sec)
+            assertTrue(writerStarted.await(5, SECONDS))
+            val stopSnapshot = trip.snapshot(sec + 400_000_000L, start)
+            RecordingFinalization.closeAsync(worker, root, dir, writer, stopSnapshot, 1_000L, 3L, {}) { result ->
+                result.fold({ finished.complete(it) }, { finished.completeExceptionally(it) })
+            }
+            assertFalse(finished.isDone)
+            assertTrue(csv.isFile)
+            allowWrite.countDown()
+            assertEquals(RecordingFinalization.Outcome.DISCARDED_STATIONARY, finished.get(5, SECONDS))
+            assertFalse(dir.exists())
+        } finally {
+            allowWrite.countDown()
+            worker.shutdown()
+            writer.close()
+        }
+    }
+
+    @Test fun failedWriterDrainsWithoutSealingTheSession() {
+        val root = temp.newFolder("sessions")
+        val dir = File(root, "writer-error").apply { mkdir() }
+        val csv = File(dir, "samples.csv")
+        val metadata = File(dir, "metadata.json")
+        metadata.writeText(JSONObject().put("status", "incomplete").toString())
+        val writer = SessionCsvWriter(csv.bufferedWriter(), { 0L }, {})
+        val finished = CompletableFuture<Result<RecordingFinalization.Outcome>>()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            writer.append(Sample("phone.accel", start, null, listOf(0.0, 0.0, 9.80665)), 1L, start)
+            val trip = classify(listOf(0L to 0.0, 1L to 0.0), 1)
+            RecordingFinalization.closeAsync(worker, root, dir, writer, trip, 1_000L, 1L, {}) { finished.complete(it) }
+
+            assertTrue(finished.get(5, SECONDS).exceptionOrNull() is java.io.IOException)
+            assertEquals("incomplete", JSONObject(metadata.readText()).getString("status"))
+            assertFalse(File(dir, "closed.marker").exists())
+            assertTrue(csv.isFile)
+        } finally {
+            worker.shutdown()
+            runCatching { writer.close() }
+        }
+    }
+
     @Test fun mixedFractionNmeaRemainsExportableWithoutChangingParser() {
         fun sentence(body: String) = "$" + body + "*" + "%02X".format(body.fold(0) { x, c -> x xor c.code })
         val root = temp.newFolder("sessions")
@@ -197,7 +320,8 @@ class RecordingFinalizationTest {
             val writer = SessionCsvWriter(raw.bufferedWriter(), { 32L * 1024 * 1024 }, { throw AssertionError(it) })
             points.forEachIndexed { i, (offset, lat) ->
                 val t = start + offset * sec
-                writer.append(Sample("phone.gps", t, null, listOf(lat, 117.0, 5.0, 0.0)), i + 1L, t)
+                val sample = Sample("phone.gps", t, null, listOf(lat, 117.0, 5.0, 0.0, null, null, null, null))
+                writer.append(sample, i + 1L, t)
             }
             writer.close()
             val snap = classify(points.map { (time, _) -> time to 0.0 }, points.last().first)

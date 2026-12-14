@@ -73,6 +73,35 @@ class TripMetricsTest {
     }
 
     @Test
+    fun interruptionKeepsOnlyDistanceFromEitherSideOfGap() {
+        val acc = TripMetrics.Accumulator()
+        acc.onFix(0L, 10.0)
+        acc.onFix(1_000_000_000L, 10.0)
+        acc.markDistanceIncomplete()
+        acc.onFix(4_000_000_000L, 10.0)
+        acc.onFix(5_000_000_000L, 10.0)
+
+        val snap = acc.snapshot(5_000_000_000L, 0L)
+        assertEquals(20.0, snap.distanceMeters, 1e-9)
+        assertEquals(2_000_000_000L, snap.movingDurationNs)
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, snap.distanceStatus)
+    }
+
+    @Test
+    fun invalidPositionCannotContributeEitherAdjacentInterval() {
+        val acc = TripMetrics.Accumulator()
+        acc.onFix(0L, 10.0)
+        acc.onFix(1_000_000_000L, 10.0, positionValid = false)
+        acc.onFix(2_000_000_000L, 10.0)
+        acc.onFix(3_000_000_000L, 10.0)
+
+        val snap = acc.snapshot(3_000_000_000L, 0L)
+        assertEquals(10.0, snap.distanceMeters, 1e-9)
+        assertEquals(1_000_000_000L, snap.movingDurationNs)
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, snap.distanceStatus)
+    }
+
+    @Test
     fun catalogComputesOnceAndReadsCache() {
         val dir = Files.createTempDirectory("trip-session").toFile()
         try {

@@ -1,7 +1,9 @@
 package com.cmts.mobile
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.concurrent.Executor
 import org.json.JSONObject
 import kotlin.math.asin
 import kotlin.math.cos
@@ -19,6 +21,40 @@ internal object RecordingFinalization {
         NO_SESSION, ALREADY_CLOSED, DISCARDED_STATIONARY, SAVED_MEASURED, SAVED_INSUFFICIENT
     }
 
+    fun closeAsync(
+        executor: Executor,
+        sessionsRoot: File,
+        session: File,
+        writer: SessionCsvWriter,
+        trip: TripMetrics.Snapshot,
+        endedUtcMs: Long,
+        recordedRows: Long,
+        updateMetadata: (JSONObject) -> Unit,
+        onComplete: (Result<Outcome>) -> Unit,
+    ) {
+        executor.execute {
+            val result = runCatching {
+                writer.close()
+                close(sessionsRoot, session, trip, endedUtcMs, recordedRows, updateMetadata)
+            }.onFailure { markIncomplete(sessionsRoot, session, it) }
+            onComplete(result)
+        }
+    }
+
+    fun markIncomplete(sessionsRoot: File, session: File, error: Throwable) {
+        runCatching {
+            requireSessionPath(sessionsRoot, session)
+            if (!session.isDirectory) return
+            val marker = File(session, "closed.marker")
+            val metadata = File(session, "metadata.json")
+            require(!Files.isSymbolicLink(marker.toPath()) && !Files.isSymbolicLink(metadata.toPath()))
+            Files.deleteIfExists(marker.toPath())
+            val meta = if (metadata.isFile) JSONObject(metadata.readText()) else JSONObject()
+            meta.put("status", "incomplete").put("error", "${error.javaClass.simpleName}: ${error.message}")
+            metadata.writeText(meta.toString(2))
+        }
+    }
+
     fun close(
         sessionsRoot: File,
         session: File,
@@ -27,7 +63,7 @@ internal object RecordingFinalization {
         recordedRows: Long,
         updateMetadata: (JSONObject) -> Unit,
     ): Outcome {
-        require(!Files.isSymbolicLink(session.toPath()) && session.canonicalFile.parentFile == sessionsRoot.canonicalFile)
+        requireSessionPath(sessionsRoot, session)
         if (!session.isDirectory) return Outcome.NO_SESSION
         val marker = File(session, "closed.marker")
         val metadata = File(session, "metadata.json")
@@ -65,9 +101,18 @@ internal object RecordingFinalization {
         return if (measured) Outcome.SAVED_MEASURED else Outcome.SAVED_INSUFFICIENT
     }
 
+    private fun requireSessionPath(sessionsRoot: File, session: File) {
+        require(!Files.isSymbolicLink(session.toPath()) && session.canonicalFile.parentFile == sessionsRoot.canonicalFile)
+    }
+
     // Defensive check performed only before deletion, not on normal moving recordings.
-    // Validate the drained writer's row count, sequence and speed/position evidence.
+    // Validate complete writer rows as well as speed and position evidence.
     private fun intactStationaryCsv(raw: File, recordedRows: Long): Boolean = runCatching {
+        RandomAccessFile(raw, "r").use { bytes ->
+            if (bytes.length() == 0L) return false
+            bytes.seek(bytes.length() - 1L)
+            if (bytes.read() != '\n'.code) return false
+        }
         var count = 0L
         var gps = 0
         var firstLat = 0.0
@@ -77,12 +122,11 @@ internal object RecordingFinalization {
             if (input.readLine() != SessionCsvWriter.HEADER) return false
             while (true) {
                 val row = input.readLine() ?: break
-                val fields = row.split(',', limit = 11)
-                if (fields.getOrNull(0)?.toLongOrNull() != ++count ||
-                    fields.getOrNull(1).isNullOrBlank() ||
-                    fields.getOrNull(2)?.toLongOrNull() == null ||
-                    fields.getOrNull(3)?.toLongOrNull() == null ||
-                    fields.size < 7) return false
+                val fields = row.split(',', limit = 16)
+                if (fields.size < 7 || fields[0].toLongOrNull() != ++count ||
+                    fields[2].toLongOrNull() == null || fields[3].toLongOrNull() == null ||
+                    (fields[4].isNotEmpty() && fields[4].toLongOrNull() == null) ||
+                    fields[5].isBlank() || !completeSampleValues(fields)) return false
                 if (fields[1] == "phone.gps") {
                     val lat = fields.getOrNull(6)?.toDoubleOrNull()
                     val lon = fields.getOrNull(7)?.toDoubleOrNull()
@@ -105,6 +149,22 @@ internal object RecordingFinalization {
         }
         gps >= 2 && count == recordedRows
     }.getOrDefault(false)
+
+    private fun completeSampleValues(fields: List<String>): Boolean {
+        val values = fields.subList(6, fields.size)
+        val widthMatches = when (fields[1]) {
+            "phone.pressure" -> values.size == 1
+            "phone.satellites", "estimate.context" -> values.size == 2
+            "phone.accel", "phone.gyro", "vehicle.accel", "vehicle.gyro", "vehicle.attitude",
+            "estimate.attitude", "estimate.bias" -> values.size == 3
+            "phone.attitude", "estimate.quaternion", "estimate.initial" -> values.size == 4
+            "estimate.status" -> values.size == 1 || values.size == 4
+            "phone.rotation_vector" -> values.size in 3..5
+            "phone.gps" -> values.size in 8..9
+            else -> false
+        }
+        return widthMatches && values.all { it.isEmpty() || it.toDoubleOrNull()?.isFinite() == true }
+    }
 
     private fun distanceFromFirstFix(lat0: Double, lon0: Double, lat: Double, lon: Double): Double {
         val latDelta = Math.toRadians(lat - lat0) / 2
