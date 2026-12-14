@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import com.cmts.mobile.performance.PerformanceController
 import com.cmts.mobile.remote.RemoteBridge
 import java.io.File
+import java.util.concurrent.Executors
 import org.json.JSONObject
 
 internal data class MountZero(
@@ -70,8 +71,13 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     private val thread = HandlerThread("cmts-recording")
     private lateinit var handler: Handler
     private val main = Handler(Looper.getMainLooper())
+    private val finalizationExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "cmts-recording-finalization") }
+    private val sessionsRoot: File get() = File(filesDir, "sessions")
     private var writer: SessionCsvWriter? = null
     private var folder: File? = null
+    private var recordingSegmentStartedNs = 0L
+    private var savingRecording = false
+    @Volatile private var destroyed = false
     private var sequence = 0L
     private val rates = mutableMapOf<String, Rate>()
     private val latestSamples = mutableMapOf<String, Sample>()
@@ -169,6 +175,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                     if (device != null && device.deviceName == UsbSerialHub.deviceName()) {
                         handler.post {
                             usbStarted = false
+                            if (recordHold && Live.gnssSource == GnssSource.EXTERNAL) trip.markDistanceIncomplete()
                             main.post {
                                 if (Live.gnssSource == GnssSource.EXTERNAL) {
                                     Live.gnssStatus = "外接模块已拔出，未改回手机 GNSS。请重新连接或改选「手机 GNSS」。"
@@ -233,6 +240,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                     if (!recordHold) return@post
                     recordingPaused = !recordingPaused
                     val paused = recordingPaused
+                    if (paused) trip.markDistanceIncomplete()
+                    else recordingSegmentStartedNs = SystemClock.elapsedRealtimeNanos()
                     main.post { Live.recordingPaused = paused; Live.status = if (paused) "记录已暂停" else "记录中" }
                 }
             }
@@ -253,6 +262,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             perfHold && remoteHold -> "CMTS 性能 + 远程流"
             perfHold -> "CMTS 性能测试采集"
             remoteHold -> "CMTS 远程实时流"
+            savingRecording -> "CMTS 正在保存记录"
             else -> "CMTS 正在记录真实传感器"
         }
         startForeground(
@@ -266,6 +276,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     private fun acquireClient(client: String) {
+        if (destroyed) return
         when (client) {
             CLIENT_PERF -> {
                 if (perfHold) return
@@ -277,13 +288,13 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             CLIENT_REMOTE -> {
                 if (remoteHold) return
                 remoteHold = true
-                if (!recordHold) RecordingStateMachine.tryTransition(RecordingState.INITIALIZING)
+                if (!recordHold && !savingRecording) RecordingStateMachine.tryTransition(RecordingState.INITIALIZING)
             }
             CLIENT_EXTERNAL_GNSS -> {
                 externalGnssHold = true
             }
             else -> {
-                if (recordHold) return
+                if (recordHold || savingRecording) return
                 flushSelectedNmea()
                 recordHold = true
                 RecordingStateMachine.tryTransition(RecordingState.INITIALIZING)
@@ -294,7 +305,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             ensureListeners()
             if (client == CLIENT_RECORD) startRecordingSession()
             // Remote / preview / performance / external GNSS can run without recording.
-            if (!recordHold && (remoteHold || perfHold || previewVisible || externalGnssHold)) {
+            if (!recordHold && !savingRecording && (remoteHold || perfHold || previewVisible || externalGnssHold)) {
                 RecordingStateMachine.tryTransition(RecordingState.READY)
             }
             main.post {
@@ -306,7 +317,6 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     private fun releaseClient(client: String) {
-        var discarded = false
         when (client) {
             CLIENT_PERF -> {
                 handler.removeCallbacks(perfHoldWatch)
@@ -319,38 +329,46 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             CLIENT_EXTERNAL_GNSS -> {
                 externalGnssHold = false
                 applyLocationSource()
+                if (recordHold && Live.gnssSource != GnssSource.PHONE) trip.markDistanceIncomplete()
             }
             else -> {
-                if (recordHold) discarded = stopRecordingSession()
-                recordHold = false
+                if (recordHold) {
+                    stopRecordingSession()
+                    return
+                }
                 if (RecordingStateMachine.snapshot() == RecordingState.ERROR) return
             }
         }
-        main.post { Live.status = if (discarded) "轨迹过短，未记录" else statusText() }
-        if (!recordHold && !perfHold && !remoteHold && !externalGnssHold) {
+        settleReleasedClients()
+    }
+
+    private fun settleReleasedClients(outcome: RecordingFinalization.Outcome = RecordingFinalization.Outcome.NO_SESSION) {
+        if (savingRecording || destroyed) return
+        val foregroundHeld = recordHold || perfHold || remoteHold || externalGnssHold
+        if (!recordHold) {
+            val next = if (foregroundHeld || previewVisible) RecordingState.READY else RecordingState.IDLE
+            RecordingStateMachine.tryTransition(next)
+        }
+        val status = when (outcome) {
+            RecordingFinalization.Outcome.DISCARDED_STATIONARY -> "轨迹过短，未记录"
+            RecordingFinalization.Outcome.SAVED_INSUFFICIENT -> "里程依据不足，原始记录已保存"
+            else -> statusText()
+        }
+        main.post { Live.status = status }
+        if (!foregroundHeld) {
             wake?.let { if (it.isHeld) it.release() }
             wake = null
-            if (!previewVisible) {
-                tearDownListeners()
-                RecordingStateMachine.tryTransition(RecordingState.IDLE)
-            } else {
-                RecordingStateMachine.tryTransition(RecordingState.READY)
-            }
-            if (!previewVisible) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            } else {
-                // Keep process for preview bind; drop FGS if nothing held
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            }
+            if (!previewVisible) tearDownListeners()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (!previewVisible) stopSelf()
         } else {
-            if (!recordHold) RecordingStateMachine.tryTransition(RecordingState.READY)
             ensureForeground()
         }
     }
 
     private fun statusText(): String = buildString {
         when {
+            savingRecording -> append("正在保存记录")
             recordHold && (perfHold || remoteHold || externalGnssHold) -> append("记录中 + 远程/性能/外接定位")
             recordHold -> append("记录中")
             externalGnssHold && (perfHold || remoteHold) -> append("外接定位 + 远程/性能")
@@ -412,6 +430,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     private fun clearPositionSamples() {
+        if (recordHold) trip.markDistanceIncomplete()
         val keys = listOf("phone.gps", "phone.satellites")
         keys.forEach { key ->
             latestSamples.remove(key)
@@ -534,7 +553,14 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
 
     private fun stopUsbGnss() {
         handler.removeCallbacks(nmeaWait)
-        if (chosenNmeaPort != null) handler.removeCallbacks(nmeaFlush)
+        if (chosenNmeaPort != null) {
+            handler.removeCallbacks(nmeaFlush)
+            if (Live.gnssSource == GnssSource.EXTERNAL) {
+                chosenNmeaPort?.let { port ->
+                    nmeaAssemblers[port]?.let { handleNmeaUpdates(GnssSource.EXTERNAL, port, it.flush()) }
+                }
+            }
+        }
         UsbSerialHub.removeListener(usbListener)
         UsbSerialHub.release(UsbHubOwner.GNSS)
         usbStarted = false
@@ -551,6 +577,10 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 nmeaPorts.add(port)
                 val chosen = NmeaPortSelector.choose(nmeaPorts)
                 if (chosen != null && chosen != chosenNmeaPort) {
+                    if (chosenNmeaPort != null) {
+                        flushSelectedNmea()
+                        if (recordHold) trip.markDistanceIncomplete()
+                    }
                     handler.removeCallbacks(nmeaFlush)
                     nmeaAssemblers.clear()
                     chosenNmeaPort = chosen
@@ -591,9 +621,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         for (update in updates) {
             if (recordHold && !recordingPaused) nmeaEvidence.observe(update)
             when (update) {
-                is NmeaUpdate.Fix -> onExternalFix(update.fix, port, source)
+                is NmeaUpdate.Fix -> onExternalFix(update, port, source)
                 is NmeaUpdate.NoFix -> {
-                    if (recordHold && !recordingPaused) trip.onFix(SystemClock.elapsedRealtimeNanos(), null)
                     clearPositionSamples()
                     setGnssStatus(source,
                         if (source == GnssSource.A576_UART) "A576 UART2 · 已收到 NMEA，等待定位" else GnssSourceSettings.noFixStatus())
@@ -607,6 +636,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         if (!message.startsWith("接收已结束")) return
         usbStarted = false
         if (Live.gnssSource == GnssSource.EXTERNAL) {
+            if (recordHold) trip.markDistanceIncomplete()
             val unplugged = message.contains("USB 已断开") || message.contains("拔出")
             main.post {
                 Live.gnssStatus = if (unplugged) {
@@ -618,8 +648,9 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         }
     }
 
-    private fun onExternalFix(fix: NmeaFix, port: Int, source: GnssSource = GnssSource.EXTERNAL) {
+    private fun onExternalFix(update: NmeaUpdate.Fix, port: Int, source: GnssSource) {
         if (Live.gnssSource != source) return
+        val fix = update.fix
         val received = SystemClock.elapsedRealtimeNanos()
         val board = source == GnssSource.A576_UART
         val gps = fix.gpsSample(fix.receivedNanos, board)
@@ -647,18 +678,39 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             )
         }
         accept(gps)
-        val used = fix.satsUsed?.toDouble()
-        val visible = (fix.satsVisible ?: fix.satsUsed)?.toDouble()
-        if (used != null || visible != null) {
-            val reference = if (board) "a576_uart2_nmea" else "um982_nmea"
-            accept(Sample("phone.satellites", received, null, listOf(visible, used), reference))
-        }
+        update.satelliteSample(source)?.let(::accept)
         setGnssStatus(source, when {
             simulated -> if (board) "A576 UART2 · 模拟定位" else "外接 GNSS · 模拟定位"
             gps.quality.missingNmeaQuality() -> gps.quality.gnssSummary()
             board -> "A576 UART2 · 已定位"
             else -> GnssSourceSettings.locatedStatus(port)
         })
+    }
+
+    private fun NmeaUpdate.Fix.satelliteSample(source: GnssSource): Sample? {
+        val used = fix.satsUsed?.toDouble()
+        val visible = (fix.satsVisible ?: fix.satsUsed)?.toDouble() ?: return null
+        val reference = if (source == GnssSource.A576_UART) "a576_uart2_nmea" else "um982_nmea"
+        return Sample("phone.satellites", receivedNanos, null, listOf(visible, used), reference)
+    }
+
+    private fun recordPendingNmea(source: GnssSource) {
+        if (source != appliedGnssSource) {
+            trip.markDistanceIncomplete()
+            return
+        }
+        val assembler = when (source) {
+            GnssSource.PHONE -> return
+            GnssSource.EXTERNAL -> chosenNmeaPort?.let(nmeaAssemblers::get)
+            GnssSource.A576_UART -> a576Session?.fixes
+        }
+        val pending = assembler?.pendingFix() ?: return
+        if (pending.receivedNanos < recordingSegmentStartedNs) return
+        nmeaEvidence.observe(pending)
+        val position = pending.fix.gpsSample(pending.receivedNanos, source == GnssSource.A576_UART)
+        recordSample(withEnvironment(attitudeContext(position, phoneGnss = false)))
+        recordSample(withEnvironment(position))
+        pending.satelliteSample(source)?.let { recordSample(withEnvironment(it)) }
     }
 
     private fun tearDownListeners() {
@@ -676,7 +728,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     private fun startRecordingSession() {
-        if (Live.running) {
+        if (writer != null) {
             RecordingStateMachine.tryTransition(RecordingState.RECORDING)
             return
         }
@@ -688,12 +740,13 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         latestRates.clear()
         lastUiPostNanos = 0L
         Live.track = emptyList()
-        Live.startedNanos = SystemClock.elapsedRealtimeNanos()
+        recordingSegmentStartedNs = SystemClock.elapsedRealtimeNanos()
+        Live.startedNanos = recordingSegmentStartedNs
         trip.reset()
         nmeaEvidence = NmeaRecordingEvidence(Live.gnssSource != GnssSource.PHONE)
         sequence = 0L
         rates.clear()
-        folder = File(filesDir, "sessions/${java.util.UUID.randomUUID()}").also {
+        folder = File(sessionsRoot, java.util.UUID.randomUUID().toString()).also {
             Live.activeSession = it
             check(it.mkdirs()) { "无法创建记录目录" }
         }
@@ -749,90 +802,102 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         main.post { Live.running = true; Live.recordingPaused = false; Live.tripMovingNs = 0L; Live.tripDistanceM = 0.0 }
     }
 
-    private fun stopRecordingSession(): Boolean {
-        flushSelectedNmea()
-        if (RecordingStateMachine.snapshot() == RecordingState.ERROR) return false
-        recordingPaused = false
+    private fun stopRecordingSession() {
+        val stoppedNs = SystemClock.elapsedRealtimeNanos()
+        val endedUtc = System.currentTimeMillis()
         LaunchCalibration.cancel()
-        RecordingStateMachine.tryTransition(RecordingState.STOPPING)
-        RecordingStateMachine.tryTransition(RecordingState.SAVING)
+        if (!destroyed) {
+            RecordingStateMachine.tryTransition(RecordingState.STOPPING)
+            RecordingStateMachine.tryTransition(RecordingState.SAVING)
+        }
+        val dir = folder
+        if (dir == null) {
+            recordHold = false
+            recordingPaused = false
+            if (!destroyed) finishRecording(Result.success(RecordingFinalization.Outcome.NO_SESSION))
+            return
+        }
         val zeroSnapshot = Live.mountZero
-        var discarded = false
+        val source = Live.gnssSource
         try {
-            writer?.close()
-            writer = null
-            folder?.let { dir ->
-                val recNs = (SystemClock.elapsedRealtimeNanos() - Live.startedNanos).coerceAtLeast(0L)
-                val tripSnap = trip.snapshot(recNs)
-                if (nmeaEvidence.canDiscard(tripSnap.distanceMeters)) {
-                    val sessionsRoot = File(filesDir, "sessions").canonicalFile
-                    if (dir.canonicalFile.parentFile == sessionsRoot) dir.deleteRecursively()
-                    discarded = true
-                } else {
-                    val metaFile = File(dir, "metadata.json")
-                    if (metaFile.exists()) {
-                        val meta = JSONObject(metaFile.readText())
-                        meta.put("mountZeroEnabled", zeroSnapshot.enabled)
-                        if (zeroSnapshot.enabled) {
-                            zeroSnapshot.basis?.let { b ->
-                                fun vector(v: V3) = org.json.JSONArray(listOf(v.x,v.y,v.z))
-                                meta.put("finalMountBasis", org.json.JSONArray(listOf(vector(b.forward),vector(b.left),vector(b.up))))
-                            }
-                            meta.put("mountZeroAccel", org.json.JSONArray(zeroSnapshot.accel))
-                            meta.put("mountZeroGyro", org.json.JSONArray(zeroSnapshot.gyro))
-                            meta.put("mountZeroAttitude", org.json.JSONArray(zeroSnapshot.attitude))
-                            meta.put("mountZeroAtElapsedNanos", zeroSnapshot.zeroedAtElapsedNanos)
-                            meta.put(
-                                "mountZeroNote",
-                                "mountZero rotates live display into calibrated vehicle axes; Dashboard accel uses gravity removal from rotation vector/attitude. samples.csv phone.* and vehicle.* remain raw (accel includes gravity).",
-                            )
+            val activeWriter = checkNotNull(writer) { "未找到记录写入器，已保留记录目录" }
+            if (!recordingPaused) recordPendingNmea(source)
+            val startedNs = Live.startedNanos
+            val tripSnapshot = nmeaEvidence.protectRecording(trip.snapshot(stoppedNs - startedNs, startedNs))
+            val motionIncomplete = nmeaEvidence.incomplete
+            savingRecording = true
+            RecordingFinalization.closeAsync(
+                executor = finalizationExecutor,
+                sessionsRoot = sessionsRoot,
+                session = dir,
+                writer = activeWriter,
+                trip = tripSnapshot,
+                endedUtcMs = endedUtc,
+                recordedRows = sequence,
+                updateMetadata = { meta ->
+                    if (motionIncomplete) meta.put("nmeaMotionIncomplete", true)
+                    meta.put("mountZeroEnabled", zeroSnapshot.enabled)
+                    if (zeroSnapshot.enabled) {
+                        zeroSnapshot.basis?.let { b ->
+                            fun vector(v: V3) = org.json.JSONArray(listOf(v.x, v.y, v.z))
+                            meta.put("finalMountBasis", org.json.JSONArray(listOf(vector(b.forward), vector(b.left), vector(b.up))))
                         }
-                        meta.put("gnssSource", Live.gnssSource.recordingSource)
-                        val endedUtc = System.currentTimeMillis()
-                        meta.put("endedUtcMs", endedUtc)
-                        val startedUtc = meta.optLong("startedUtcMs", endedUtc)
-                        meta.put("recordingDurationNs", tripSnap.recordingDurationNs)
-                        meta.put("movingDurationNs", tripSnap.movingDurationNs)
-                        meta.put("distanceMeters", tripSnap.distanceMeters)
-                        meta.put("tripMetricsVersion", TripMetrics.VERSION)
-                        if (nmeaEvidence.incomplete) meta.put("nmeaMotionIncomplete", true)
-                        meta.put("movingSpeedThresholdKmh", TripMetrics.MOVING_SPEED_THRESHOLD_KMH)
-                        if (meta.optString("displayName").isBlank()) {
-                            val label = java.text.SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", java.util.Locale.getDefault())
-                                .format(java.util.Date(startedUtc))
-                            meta.put("displayName", label)
-                        }
-                        meta.put("status", "closed")
-                        metaFile.writeText(meta.toString(2))
+                        meta.put("mountZeroAccel", org.json.JSONArray(zeroSnapshot.accel))
+                        meta.put("mountZeroGyro", org.json.JSONArray(zeroSnapshot.gyro))
+                        meta.put("mountZeroAttitude", org.json.JSONArray(zeroSnapshot.attitude))
+                        meta.put("mountZeroAtElapsedNanos", zeroSnapshot.zeroedAtElapsedNanos)
+                        meta.put(
+                            "mountZeroNote",
+                            "mountZero rotates live display into calibrated vehicle axes. samples.csv phone.* and vehicle.* remain raw (accel includes gravity).",
+                        )
                     }
-                    // Publish completion only after every row and metadata have been saved.
-                    File(dir, "closed.marker").writeText("${System.currentTimeMillis()}")
+                    meta.put("gnssSource", source.recordingSource)
+                    val startedUtc = meta.optLong("startedUtcMs", endedUtc)
+                    if (meta.optString("displayName").isBlank()) {
+                        val label = java.text.SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", java.util.Locale.getDefault())
+                            .format(java.util.Date(startedUtc))
+                        meta.put("displayName", label)
+                    }
+                },
+            ) { result ->
+                clearActiveSession(dir)
+                if (!destroyed) handler.post { if (!destroyed) finishRecording(result) }
+            }
+            writer = null
+            folder = null
+            recordHold = false
+            recordingPaused = false
+            main.post {
+                if (!destroyed) {
+                    Live.recordingPaused = false
+                    Live.status = "正在保存记录"
                 }
             }
         } catch (e: Exception) {
+            savingRecording = false
             fail(e)
-            return false
         }
-        run {
-            Live.activeSession = null
-            folder = null
-            RecordingStateMachine.markSession(null, null)
-            val next = if (perfHold || remoteHold || previewVisible || externalGnssHold) RecordingState.READY else RecordingState.IDLE
-            RecordingStateMachine.tryTransition(next)
-            main.post {
-                Live.running = false
-                Live.recordingPaused = false
-                Live.tripMovingNs = 0L
-                Live.tripDistanceM = 0.0
-                if (discarded) Live.status = "轨迹过短，未记录"
-            }
-            if (!perfHold) PerformanceController.bindCaptureSession(null)
-        }
-        return discarded
     }
 
-    private fun fail(e: Exception) {
-        RecordingStateMachine.force(RecordingState.ERROR, "${e.javaClass.simpleName}: ${e.message}")
+    private fun finishRecording(result: Result<RecordingFinalization.Outcome>) {
+        savingRecording = false
+        val outcome = result.getOrElse {
+            fail(it)
+            return
+        }
+        RecordingStateMachine.markSession(null, null)
+        main.post {
+            Live.running = false
+            Live.recordingPaused = false
+            Live.tripMovingNs = 0L
+            Live.tripDistanceM = 0.0
+        }
+        if (!perfHold) PerformanceController.bindCaptureSession(null)
+        settleReleasedClients(outcome)
+    }
+
+    private fun fail(e: Throwable) {
+        if (!destroyed) RecordingStateMachine.force(RecordingState.ERROR, "${e.javaClass.simpleName}: ${e.message}")
         val failedWriter = writer
         val failedFolder = folder
         writer = null
@@ -840,14 +905,12 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         recordHold = false
         // Also clean up while the preview Activity remains bound to this service.
         runCatching { failedWriter?.close() }
-        failedFolder?.let { dir -> runCatching {
-            File(dir, "closed.marker").delete()
-            val metaFile = File(dir, "metadata.json")
-            val meta = if (metaFile.exists()) JSONObject(metaFile.readText()) else JSONObject()
-            meta.put("status", "incomplete").put("error", "${e.javaClass.simpleName}: ${e.message}")
-            metaFile.writeText(meta.toString(2))
-        } }
-        Live.activeSession = null
+        failedFolder?.let {
+            RecordingFinalization.markIncomplete(sessionsRoot, it, e)
+            clearActiveSession(it)
+        }
+        if (destroyed) return
+        if (!savingRecording) Live.activeSession = null
         RecordingStateMachine.markSession(null, null)
         main.post {
             Live.running = false; Live.recordingPaused = false
@@ -860,21 +923,44 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         stopSelf()
     }
 
+    private fun clearActiveSession(session: File) {
+        main.post { if (Live.activeSession == session) Live.activeSession = null }
+    }
+
     private val attitudePipeline = AttitudePipeline()
+
+    private fun attitudeContext(sample: Sample, phoneGnss: Boolean): Sample = Sample(
+        "estimate.context", sample.nanos, null,
+        listOf(Live.attitudeCalibrationRequest.toDouble(), if (phoneGnss) 1.0 else 0.0),
+        "${VehicleAttitudeEstimator.VERSION};${sample.source};fixed_FLU",
+    )
+
+    private fun withEnvironment(sample: Sample): Sample =
+        if (Live.emulator) sample.copy(quality = "SIMULATED_${sample.quality}") else sample
+
+    private fun recordSample(sample: Sample) {
+        if (sample.nanos < recordingSegmentStartedNs) return
+        val activeWriter = writer ?: return
+        activeWriter.append(sample, ++sequence, SystemClock.elapsedRealtimeNanos())
+        if (sample.source == "phone.gps") {
+            val lat = sample.values.getOrNull(0)
+            val lon = sample.values.getOrNull(1)
+            trip.onFix(sample.nanos, sample.values.getOrNull(3),
+                positionValid = lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0)
+        }
+    }
+
     private fun accept(sample: Sample) {
         if (!sample.source.startsWith("estimate.")) {
+            val phoneGnss = Live.gnssSource == GnssSource.PHONE
             if (sample.source == "phone.accel" || sample.source == "phone.gyro" || sample.source == "phone.gps") {
-                accept(Sample("estimate.context", sample.nanos, null,
-                    listOf(Live.attitudeCalibrationRequest.toDouble(), if (Live.gnssSource == GnssSource.PHONE) 1.0 else 0.0),
-                    "${VehicleAttitudeEstimator.VERSION};${sample.source};fixed_FLU"))
+                accept(attitudeContext(sample, phoneGnss))
             }
-            attitudePipeline.observe(sample, Live.attitudeCalibrationRequest, Live.gnssSource == GnssSource.PHONE).forEach { accept(it) }
+            attitudePipeline.observe(sample, Live.attitudeCalibrationRequest, phoneGnss).forEach { accept(it) }
         }
         try {
-            val labeled = if (Live.emulator) sample.copy(quality = "SIMULATED_${sample.quality}") else sample
-            if (recordHold && !recordingPaused) {
-                writer?.append(labeled, ++sequence, SystemClock.elapsedRealtimeNanos())
-            }
+            val labeled = withEnvironment(sample)
+            if (recordHold && !recordingPaused) recordSample(labeled)
             val rate = rates.getOrPut(sample.source) { Rate() }.update(sample.nanos)
             latestSamples[sample.source] = labeled
             if (remoteHold) {
@@ -894,9 +980,6 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 if (lat != null && lon != null) {
                     val point = TrackPoint(lat, lon, sample.nanos)
                     main.post { Live.track = (Live.track + point).takeLast(10000) }
-                }
-                if (recordHold && !recordingPaused) {
-                    trip.onFix(sample.nanos, sample.values.getOrNull(3))
                 }
             }
             latestRates[sample.source] = rate
@@ -1011,6 +1094,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     override fun onProviderDisabled(provider: String) {
+        if (recordHold && Live.gnssSource == GnssSource.PHONE) trip.markDistanceIncomplete()
         main.post { Live.status = statusText() + "；GNSS 已关闭" }
     }
 
@@ -1019,13 +1103,18 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     override fun onDestroy() {
+        destroyed = true
         runCatching { unregisterReceiver(usbReceiver) }
         handler.post {
-            if (recordHold) stopRecordingSession()
-            externalGnssHold = false
-            tearDownListeners()
-            a576Reader.close()
-            thread.quitSafely()
+            try {
+                if (recordHold) stopRecordingSession()
+                externalGnssHold = false
+                tearDownListeners()
+                a576Reader.close()
+            } finally {
+                finalizationExecutor.shutdown()
+                thread.quitSafely()
+            }
         }
         Live.running = false; Live.recordingPaused = false
         Live.serviceAlive = false

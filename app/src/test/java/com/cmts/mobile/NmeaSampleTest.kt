@@ -9,6 +9,21 @@ import java.io.File
 import java.io.StringWriter
 
 class NmeaSampleTest {
+    @Test fun stopSnapshotPreservesBaselineForLiveEpoch() {
+        val parser = NmeaFixAssembler { 123L }
+        parser.onLine(rmcAt("120000"), waitForHpr = true)
+        parser.onLine(hprAt("120000"))
+        val tail = checkNotNull(parser.pendingFix()).fix
+        val sample = tail.gpsSample(tail.receivedNanos, board = true)
+        assertEquals(44.0, sample.values[4])
+        assertEquals(25.0, sample.freshBaseline(123L))
+        val live = parser.onLine(ggaAt("120000"), waitForHpr = true).single() as NmeaUpdate.Fix
+        assertEquals(25.0, live.fix.baselineDeg)
+        assertTrue(parser.flush().isEmpty())
+    }
+
+    private val stopped = TripMetrics.Snapshot(1_000_000_000L, 0L, 0.0, TripMetrics.DistanceStatus.STATIONARY)
+
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun singleVoidSpikeCannotFinishZeroToSixtyOrEnterExport() {
@@ -118,7 +133,7 @@ class NmeaSampleTest {
         assertTrue(a.flush().isEmpty())
         assertNull(a.pendingSince)
         val evidence = NmeaRecordingEvidence()
-        assertTrue(evidence.canDiscard(0.0))
+        assertEquals(TripMetrics.DistanceStatus.STATIONARY, evidence.protectRecording(stopped).distanceStatus)
         repeat(4) { i ->
             now += 50_000_000L
             val t = "10000${i + 1}"
@@ -126,7 +141,7 @@ class NmeaSampleTest {
             assertNull(updates.filterIsInstance<NmeaUpdate.Fix>().single().fix.speedMps)
             updates.forEach(evidence::observe)
         }
-        assertFalse(evidence.canDiscard(0.0))
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, evidence.protectRecording(stopped).distanceStatus)
         assertTrue(evidence.incomplete)
         assertTrue(a.flush().isEmpty())
     }
@@ -194,15 +209,15 @@ class NmeaSampleTest {
         val evidence = NmeaRecordingEvidence()
         a.onLine(ggaAt("120000"))
         evidence.observe(a.onLine(rmcAt("120000")).single())
-        assertFalse(evidence.canDiscard(0.0))
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, evidence.protectRecording(stopped).distanceStatus)
         val stationary = NmeaRecordingEvidence()
         repeat(3) {
             a.onLine(ggaAt("12000${it + 1}"))
             stationary.observe(a.onLine(rmcAt("12000${it + 1}", speed = "0")).single())
         }
         // This branch never infers stationarity solely from an external zero.
-        assertFalse(stationary.canDiscard(0.0))
-        assertFalse(NmeaRecordingEvidence(usedExternal = true).canDiscard(0.0))
-        assertTrue(NmeaRecordingEvidence().canDiscard(0.0))
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, stationary.protectRecording(stopped).distanceStatus)
+        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, NmeaRecordingEvidence(usedExternal = true).protectRecording(stopped).distanceStatus)
+        assertEquals(TripMetrics.DistanceStatus.STATIONARY, NmeaRecordingEvidence().protectRecording(stopped).distanceStatus)
     }
 }

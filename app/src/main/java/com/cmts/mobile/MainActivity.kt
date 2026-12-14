@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
   val session = csvSession
   if(uri != null && session != null) job { withContext(Dispatchers.IO) {
    require(File(session,"closed.marker").exists()) { "请先停止并保存记录" }
-   requireNotNull(contentResolver.openOutputStream(uri)).use { out -> File(session,"samples.csv").inputStream().use { it.copyTo(out) } }
+   requireNotNull(contentResolver.openOutputStream(uri)).use { out -> SessionCatalog.copyRawCsv(session, out) }
    "CSV 已导出（完整原始采样）"
   } }
  }

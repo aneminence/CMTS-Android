@@ -175,7 +175,9 @@ data class NmeaFix(
 )
 
 sealed class NmeaUpdate {
-    data class Fix(val fix: NmeaFix) : NmeaUpdate()
+    data class Fix(val fix: NmeaFix) : NmeaUpdate() {
+        val receivedNanos get() = fix.receivedNanos
+    }
     data class NoFix(val reason: String) : NmeaUpdate()
     data object Ignored : NmeaUpdate()
 }
@@ -280,6 +282,14 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         }
     }
 
+    /** Reads the current fix while leaving it available to the live stream. */
+    fun pendingFix(): NmeaUpdate.Fix? {
+        val current = epoch ?: return null
+        if (current.emitted) return null
+        val fix = buildFix(current, consumeHeading = false) ?: return null
+        return NmeaUpdate.Fix(fix)
+    }
+
     /** Emits a pending GGA-only or RMC-only epoch. Safe to call at stream end. */
     fun flush(): List<NmeaUpdate> {
         val current = epoch ?: return emptyList()
@@ -342,7 +352,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         return visibleByTalker.values.sum()
     }
 
-    private fun buildFix(epoch: Epoch): NmeaFix? {
+    private fun buildFix(epoch: Epoch, consumeHeading: Boolean = true): NmeaFix? {
         if (epoch.ggaVoid) return null
         val gga = epoch.gga
         val rmc = epoch.rmc
@@ -357,7 +367,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             else -> null
         }
         if (lat == null || lon == null) return null
-        val timed = epoch.time?.let { headings.remove(it) }
+        val timed = epoch.time?.let { if (consumeHeading) headings.remove(it) else headings[it] }
         val age = timed?.let { elapsedNanos() - it.nanos }
         val baseline = timed?.hpr?.headingDeg?.takeIf { age != null && age in 0..HPR_MAX_AGE_NANOS }
         // Zero-speed COG is not an orientation measurement, even if a receiver repeats it.

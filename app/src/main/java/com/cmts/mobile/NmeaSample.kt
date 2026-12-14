@@ -35,7 +35,10 @@ internal class NmeaRecordingEvidence(var usedExternal: Boolean = false) {
         }
     }
 
-    fun canDiscard(distanceMeters: Double) = !usedExternal && TripMetrics.isEmptyTrip(distanceMeters)
+    fun protectRecording(snapshot: TripMetrics.Snapshot): TripMetrics.Snapshot =
+        if (usedExternal && (incomplete || snapshot.distanceStatus == TripMetrics.DistanceStatus.STATIONARY))
+            snapshot.copy(distanceStatus = TripMetrics.DistanceStatus.INSUFFICIENT)
+        else snapshot
 }
 
 // GGA quality 8 denotes simulation on either transport. HPR QF 8 does not.
