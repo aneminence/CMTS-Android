@@ -2,6 +2,12 @@
 
 更新于 2026-12-08 Asia/Shanghai。
 
+## 2026-12-14 外接定位候选（未发布）
+
+- 基于 `master@f6a0725`。阅读 `NmeaParser.kt`、`NmeaSample.kt`、`CaptureService.kt` 及 `docs/data-format.md`。WS v1 结构不变。
+- 与录制保护 PR #1 的 `CaptureService.kt` 有冲突。需要手工保留选定端口的最终 flush、失锁断积分和安全收尾。PR #1 已移除 `TripMetrics.isEmptyTrip`，应把外部缺测信息传给其证据机制，而不是恢复旧函数。仅 RMC、模拟、缺测或拒收不能证明静止。合并前重验。
+- USB 和 UART2 均需验证 20 Hz 跨午夜、倒车/停车、停发和恢复 HPR、V、q8、仅 RMC、停止并回读、零里程留档及远程标志。未做真机、实车和 Windows 联验。
+
 ## 0.1.9 发布（2026-12-08）
 
 - 版本 `versionName 0.1.9` / `versionCode` 10；标签 `v0.1.9`。

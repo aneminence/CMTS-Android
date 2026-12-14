@@ -1,5 +1,8 @@
 package com.cmts.mobile
 
+import java.time.DateTimeException
+import java.time.LocalDate
+
 /**
  * Pure NMEA-0183 helpers. Invalid or empty sentences never become a fix.
  * Coordinates are only produced from checksum-valid GGA (quality > 0) or RMC (status A).
@@ -29,7 +32,7 @@ object NmeaParser {
         val hasPosition: Boolean,
     )
 
-    data class Hpr(val headingDeg: Double?, val pitchDeg: Double?, val rollDeg: Double?)
+    data class Hpr(val utcNanos: Long, val headingDeg: Double?, val pitchDeg: Double?, val rollDeg: Double?, val quality: Int?)
 
     fun checksumValid(sentence: String): Boolean {
         val start = sentence.indexOf('$')
@@ -100,39 +103,54 @@ object NmeaParser {
         val active = fields[1].equals("A", ignoreCase = true)
         val lat = parseHemisphereDegrees(fields.getOrElse(2) { "" }, fields.getOrElse(3) { "" })
         val lon = parseHemisphereDegrees(fields.getOrElse(4) { "" }, fields.getOrElse(5) { "" })
-        val speed = fields.getOrNull(6)?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let { knotsToMps(it) }
-        val heading = fields.getOrNull(7)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val speed = fields.getOrNull(6)?.takeIf { decimal.matches(it) }?.toDoubleOrNull()
+            ?.takeIf { active && it.isFinite() && it >= 0.0 }
+            ?.let { knotsToMps(it) }?.takeIf { it.isFinite() }
+        val heading = fields.getOrNull(7)?.takeIf { decimal.matches(it) }?.toDoubleOrNull()?.takeIf { active && it in 0.0..360.0 }
         val utc = parseUtc(fields[0], fields.getOrElse(8) { "" })
         return Rmc(fields[0], active, lat, lon, speed, heading, utc, active && lat != null && lon != null)
     }
 
     fun parseHpr(fields: List<String>): Hpr? {
-        if (fields.isEmpty()) return null
-        fun num(index: Int): Double? = fields.getOrNull(index)?.toDoubleOrNull()?.takeIf { it.isFinite() }
-        val timeLike = fields[0].matches(Regex("""\d{6}(\.\d+)?"""))
-        val base = if (timeLike) 1 else 0
-        return Hpr(num(base), num(base + 1), num(base + 2))
+        // Unicore N4, GPHPR table: UTC, baseline azimuth, pitch, roll, solution quality.
+        val time = timeOfDayNanos(fields.firstOrNull() ?: return null) ?: return null
+        fun num(i: Int) = fields.getOrNull(i)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val quality = fields.getOrNull(4)?.toIntOrNull()
+        val heading = num(1)?.takeIf { it in 0.0..360.0 && quality in hprQualities }
+        return Hpr(time, heading, num(2), num(3), quality)
     }
+
+    private val hprQualities = setOf(1, 2, 4, 5, 6, 7, 8, 9)
 
     fun parseGsvVisible(fields: List<String>): Int? =
         fields.getOrNull(2)?.toIntOrNull()?.takeIf { it >= 0 }
 
+    private val decimal = Regex("""[0-9]+(?:\.[0-9]+)?""")
+    private val hmsFormat = Regex("""[0-9]{6}(?:\.[0-9]{1,9}0*)?""")
+    private val dateFormat = Regex("""[0-9]{6}""")
+
+    // Avoid binary fractional-second truncation; do not bucket adjacent observations.
+    internal fun timeOfDayNanos(hms: String): Long? {
+        if (!hmsFormat.matches(hms)) return null
+        val hour = hms.substring(0, 2).toInt()
+        val minute = hms.substring(2, 4).toInt()
+        val second = hms.substring(4, 6).toInt()
+        if (hour >= 24 || minute >= 60 || second >= 60) return null
+        val fraction = hms.substringAfter('.', "").take(9).padEnd(9, '0').toLong()
+        return (hour * 3600 + minute * 60 + second) * 1_000_000_000L + fraction
+    }
+
     fun parseUtc(hms: String, dmy: String): Long? {
-        if (hms.length < 6 || dmy.length < 6) return null
-        val hour = hms.substring(0, 2).toIntOrNull() ?: return null
-        val minute = hms.substring(2, 4).toIntOrNull() ?: return null
-        val second = hms.substring(4).toDoubleOrNull() ?: return null
-        val day = dmy.substring(0, 2).toIntOrNull() ?: return null
-        val month = dmy.substring(2, 4).toIntOrNull() ?: return null
-        val year2 = dmy.substring(4, 6).toIntOrNull() ?: return null
-        if (hour !in 0..23 || minute !in 0..59 || second < 0.0 || second >= 60.0) return null
-        if (day !in 1..31 || month !in 1..12) return null
-        val year = if (year2 >= 80) 1900 + year2 else 2000 + year2
-        val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
-        calendar.clear()
-        calendar.set(year, month - 1, day, hour, minute, second.toInt())
-        calendar.set(java.util.Calendar.MILLISECOND, ((second - second.toInt()) * 1000.0).toInt())
-        return calendar.timeInMillis
+        val time = timeOfDayNanos(hms) ?: return null
+        if (!dateFormat.matches(dmy)) return null
+        val year = dmy.substring(4).toInt()
+        val day = try {
+            LocalDate.of(year + if (year >= 80) 1900 else 2000,
+                dmy.substring(2, 4).toInt(), dmy.substring(0, 2).toInt())
+        } catch (_: DateTimeException) {
+            return null
+        }
+        return day.toEpochDay() * 86_400_000L + time / 1_000_000L
     }
 }
 
@@ -146,6 +164,13 @@ data class NmeaFix(
     val satsUsed: Int?,
     val satsVisible: Int?,
     val quality: String,
+    val courseDeg: Double?,
+    val baselineDeg: Double?,
+    val timeOfDayNanos: Long?,
+    val rmcActive: Boolean?,
+    val hprQuality: Int?,
+    val hprAgeNanos: Long?,
+    val receivedNanos: Long,
 )
 
 sealed class NmeaUpdate {
@@ -158,65 +183,92 @@ sealed class NmeaUpdate {
 class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime() }) {
     companion object {
         const val MERGE_WINDOW_NANOS = 25_000_000L
+        const val HPR_MAX_AGE_NANOS = 250_000_000L
+        private const val HALF_DAY = 43_200_000_000_000L
     }
 
     private class Epoch(
-        val key: String,
+        val time: Long?,
         val firstNanos: Long,
         var gga: NmeaParser.Gga? = null,
         var rmc: NmeaParser.Rmc? = null,
-        var hpr: NmeaParser.Hpr? = null,
         var ggaVoid: Boolean = false,
         var emitted: Boolean = false,
     )
 
+    private data class ReceivedHpr(val hpr: NmeaParser.Hpr, val nanos: Long)
+
     private var epoch: Epoch? = null
-    private var lastHpr: NmeaParser.Hpr? = null
+    private var latestTime: Long? = null
+    private var latestDay: Long? = null
+    private val headings = linkedMapOf<Long, ReceivedHpr>()
     private val visibleByTalker = mutableMapOf<String, Int>()
 
-    fun onLine(line: String): List<NmeaUpdate> {
+    // Capture may wait briefly for HPR when it follows GGA/RMC on the serial wire.
+    val pendingSince: Long? get() = epoch?.takeUnless { it.emitted || it.ggaVoid }?.firstNanos
+
+    internal val pendingDelayMs: Long? get() {
+        val current = epoch ?: return null
+        if (pendingSince == null) return null
+        // Give a missing GGA/RMC counterpart more time than the optional HPR.
+        // A different UTC always flushes the previous epoch immediately.
+        val limit = if (current.gga != null && current.rmc != null) MERGE_WINDOW_NANOS else HPR_MAX_AGE_NANOS
+        return (limit - (elapsedNanos() - current.firstNanos)).coerceAtLeast(0L) / 1_000_000L
+    }
+
+    fun onLine(line: String, waitForHpr: Boolean = false): List<NmeaUpdate> {
         val parsed = NmeaParser.split(line) ?: return emptyList()
         val now = elapsedNanos()
         return when (parsed.type) {
             "GGA" -> {
                 val gga = NmeaParser.parseGga(parsed.fields) ?: return emptyList()
                 val out = mutableListOf<NmeaUpdate>()
-                val current = enterEpoch(epochKey(gga.utcHms, now), now, out)
+                val current = enterEpoch(gga.utcHms, null, now, out) ?: return out + NmeaUpdate.Ignored
+                if (current.emitted) return out + NmeaUpdate.Ignored
                 current.gga = gga
                 if (!gga.hasPosition) {
                     current.ggaVoid = true
                     out += NmeaUpdate.NoFix(if (gga.quality <= 0) "GGA 未锁定" else "GGA 坐标为空")
                 } else {
-                    emitIfComplete(current)?.let { out += it }
+                    emitIfComplete(current, waitForHpr)?.let { out += it }
                 }
                 out
             }
             "RMC" -> {
                 val rmc = NmeaParser.parseRmc(parsed.fields) ?: return emptyList()
                 val out = mutableListOf<NmeaUpdate>()
-                val current = enterEpoch(epochKey(rmc.utcHms, now), now, out)
-                current.rmc = rmc
-                if (!rmc.hasPosition) {
+                // Void motion never advances the trusted calendar date. A syntactically
+                // valid UTC may still date the GGA if it agrees with the known day.
+                val current = enterEpoch(rmc.utcHms, rmc.utcMillis?.takeIf { rmc.statusActive }, now, out)
+                    ?: return out + NmeaUpdate.Ignored
+                if (current.emitted) return out + NmeaUpdate.Ignored
+                current.rmc = if (!rmc.statusActive && rmc.utcMillis?.div(86_400_000L) != latestDay) {
+                    rmc.copy(utcMillis = null)
+                } else rmc
+                if (waitForHpr && !rmc.statusActive && current.gga?.hasPosition == true && current.time !in headings) {
+                    // Invalidate motion immediately even while awaiting independent HPR.
+                    out += NmeaUpdate.NoFix("RMC 状态无效")
+                } else if (!rmc.hasPosition && current.gga?.hasPosition != true) {
                     out += NmeaUpdate.NoFix(if (!rmc.statusActive) "RMC 状态无效" else "RMC 坐标为空")
                 } else if (current.ggaVoid) {
                     out += NmeaUpdate.NoFix(
                         if (current.gga?.quality ?: 0 <= 0) "GGA 未锁定" else "GGA 坐标为空",
                     )
                 } else {
-                    emitIfComplete(current)?.let { out += it }
+                    emitIfComplete(current, waitForHpr)?.let { out += it }
                 }
                 out
             }
             "HPR" -> {
                 val hpr = NmeaParser.parseHpr(parsed.fields) ?: return emptyList()
-                lastHpr = hpr
-                val timeField = parsed.fields.firstOrNull().orEmpty()
-                val timed = timeField.matches(Regex("""\d{6}(\.\d+)?"""))
+                // A matching UTC is required even when arrival times are very close.
+                // A late heading cannot overwrite a newer one or cause a second fix.
+                headings[hpr.utcNanos] = ReceivedHpr(hpr, now)
+                if (headings.size > 8) headings.remove(headings.keys.first())
                 val current = epoch
-                if (current != null && (!timed || current.key == "utc:$timeField")) {
-                    current.hpr = hpr
-                }
-                emptyList()
+                if (current != null && current.time == hpr.utcNanos) {
+                    listOfNotNull(emitIfComplete(current, waitForHpr))
+                } else emptyList()
             }
             "GSV" -> {
                 NmeaParser.parseGsvVisible(parsed.fields)?.let { visibleByTalker[parsed.talker] = it }
@@ -230,33 +282,46 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
     fun flush(): List<NmeaUpdate> {
         val current = epoch ?: return emptyList()
         if (current.emitted) return emptyList()
-        val fix = buildFix(current) ?: return emptyList()
         current.emitted = true
+        val fix = buildFix(current) ?: return emptyList()
         return listOf(NmeaUpdate.Fix(fix))
     }
 
-    private fun epochKey(utcHms: String, now: Long): String {
-        if (utcHms.isNotBlank()) return "utc:$utcHms"
+    // GGA has no date. Anchor its nearest-day rollover to the last dated RMC, but
+    // never synthesize a date on an undated fix. Keep the watermark after flush.
+    private fun enterEpoch(hms: String, utcMillis: Long?, now: Long, out: MutableList<NmeaUpdate>): Epoch? {
         val current = epoch
-        if (current != null && now - current.firstNanos <= MERGE_WINDOW_NANOS) return current.key
-        return "t:$now"
-    }
-
-    private fun enterEpoch(key: String, now: Long, out: MutableList<NmeaUpdate>): Epoch {
-        val current = epoch
-        if (current != null && current.key == key) return current
-        if (current != null && !current.emitted) {
-            buildFix(current)?.let {
-                current.emitted = true
-                out += NmeaUpdate.Fix(it)
+        val time = NmeaParser.timeOfDayNanos(hms)
+        if (time == null) {
+            if (hms.isNotBlank()) return null
+            if (current != null && current.time == null && now - current.firstNanos in 0..MERGE_WINDOW_NANOS) {
+                return current
             }
+        } else {
+            val prev = latestTime
+            val date = utcMillis?.div(86_400_000L)
+            val anchor = latestDay
+            val delta = if (prev == null) 0L else time - prev
+            val rollover = when {
+                delta < -HALF_DAY -> 1L
+                delta > HALF_DAY -> -1L
+                else -> 0L
+            }
+            val days = if (date != null && anchor != null) date - anchor else rollover
+            if (days < 0 || (days == 0L && delta < 0L)) return null
+            val same = prev != null && days == 0L && delta == 0L
+            latestDay = date ?: anchor?.plus(days)
+            latestTime = time
+            if (same) return current?.takeIf { it.time == time }
         }
-        return Epoch(key, now).also { epoch = it }
+        out += flush()
+        return Epoch(time, now).also { epoch = it }
     }
 
-    private fun emitIfComplete(epoch: Epoch): NmeaUpdate? {
+    private fun emitIfComplete(epoch: Epoch, waitForHpr: Boolean): NmeaUpdate? {
         if (epoch.emitted) return null
         if (epoch.gga == null || epoch.rmc == null) return null
+        if (waitForHpr && epoch.time != null && epoch.time !in headings) return null
         val fix = buildFix(epoch) ?: return null
         epoch.emitted = true
         return NmeaUpdate.Fix(fix)
@@ -283,7 +348,11 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             else -> null
         }
         if (lat == null || lon == null) return null
-        val heading = epoch.hpr?.headingDeg ?: lastHpr?.headingDeg ?: rmc?.headingDeg
+        val timed = epoch.time?.let { headings.remove(it) }
+        val age = timed?.let { elapsedNanos() - it.nanos }
+        val baseline = timed?.hpr?.headingDeg?.takeIf { age != null && age in 0..HPR_MAX_AGE_NANOS }
+        // Zero-speed COG is not an orientation measurement, even if a receiver repeats it.
+        val course = rmc?.headingDeg?.takeIf { (rmc.speedMps ?: 0.0) > 0.0 }
         val quality = buildString {
             append("um982_nmea")
             if (gga != null) append("_gga_q").append(gga.quality)
@@ -293,7 +362,15 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             longitude = lon,
             altitudeM = gga?.altitudeM,
             speedMps = rmc?.speedMps,
-            headingDeg = heading,
+            // Legacy preferred display angle; never feed this mixed field into motion consumers.
+            headingDeg = baseline ?: course,
+            courseDeg = course,
+            baselineDeg = baseline,
+            timeOfDayNanos = epoch.time,
+            rmcActive = rmc?.statusActive,
+            hprQuality = timed?.hpr?.quality,
+            hprAgeNanos = age,
+            receivedNanos = epoch.firstNanos,
             utcMillis = rmc?.utcMillis,
             satsUsed = gga?.satsUsed,
             satsVisible = visibleCount(),

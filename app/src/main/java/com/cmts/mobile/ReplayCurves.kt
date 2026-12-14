@@ -232,7 +232,7 @@ private fun rawSpeed(session: File): List<SpeedSample> = File(session,"samples.c
   val c=line.split(',')
   val speed=c.getOrNull(9)?.toDoubleOrNull()
   SpeedSample("phone.gps","gnss",c[0].toLong(),"session:${session.name}",c[2].toLong(),c[3].toLong(),
-   c[4].toLongOrNull(),speed,c.getOrNull(13)?.toDoubleOrNull(),speed?.isFinite()==true,c[5]=="MOCK")
+   c[4].toLongOrNull(),speed,c.getOrNull(13)?.toDoubleOrNull(),speed?.isFinite()==true && !c[5].missingNmeaQuality(),c[5].isSimulatedGnss())
  }.toList().also { require(it.isNotEmpty()) { "会话缺少原始 GNSS 速度流" } }
 }
 
