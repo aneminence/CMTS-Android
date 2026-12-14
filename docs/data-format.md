@@ -9,6 +9,7 @@
 
 - CSV 列数不变。USB/A576 的 `phone.gps`：v1/v2 为位置，v4 为有效 RMC 速度（m/s），v5 只用移动时有效的 RMC 航迹角（度）。无值留空；WS v1 的 `speedKph/headingDeg` 和对应 valid 标志、VBO 的 `velocity/heading` 使用这些运动量，VBO 缺值写 NaN。
 - quality 首段保留接收源和 GGA 质量码，分号后含 `pos`、UTC 日内纳秒 `tod_ns`、`rmc`、`speed`、`course`、`hpr_deg`、`hpr_q`、`hpr_age_ns`；`-` 表示不可用。HPR 为主到从天线的基线方位，非必然等于车头方向。仅匹配同一 UTC、有效解、合帧时接收年龄不超过 250 ms 的 HPR，倒车也不以此代替航迹角。
+- `hpr_age_ns` 是合帧时的年龄。可选的 `hpr_offset_ns` 是 HPR 接收时刻减去定位首句接收时刻的有符号纳秒差。显示和回放从样本时间加该偏移量起算 250 ms，旧记录缺少该字段时沿用原保守判定。
 - UTC 小数按整数合帧。V 不推进可信日期；仅当与已知日相符时其日期可用于 GGA。无绝对 UTC 仍保留 CSV，不补造 VBO 定时行。两句均无 UTC 时仅限首句后 25 ms 内补配；完整配对等 HPR 至首句后约 25 ms，缺配对句约 250 ms。不同 UTC 先结束前一历元。
 - VBO 每个导出的 IMU 通道缓存最近 256 个样本，取 GPS 首句之前（含相等）200 ms 内最近的测量。主机收数时间不是接收机硬件同步时刻。
 - GGA 质量码 8 为模拟，不能与 HPR 的 QF=8 混同。缺 GGA 的 RMC 位置、速度仍录制和转发，模拟状态未知，VBO 的 `Mock_or_Simulated` 为 NaN，Android 不据此认定实测成绩。外部会话缺测或有效速度样本不足时 metadata 可见 `nmeaMotionIncomplete=true`。本候选不再用零里程清理外部会话。

@@ -171,6 +171,7 @@ data class NmeaFix(
     val hprQuality: Int?,
     val hprAgeNanos: Long?,
     val receivedNanos: Long,
+    val hprOffsetNanos: Long? = null,
 )
 
 sealed class NmeaUpdate {
@@ -194,6 +195,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         var rmc: NmeaParser.Rmc? = null,
         var ggaVoid: Boolean = false,
         var emitted: Boolean = false,
+        var provisional: Boolean = false,
     )
 
     private data class ReceivedHpr(val hpr: NmeaParser.Hpr, val nanos: Long)
@@ -223,7 +225,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             "GGA" -> {
                 val gga = NmeaParser.parseGga(parsed.fields) ?: return emptyList()
                 val out = mutableListOf<NmeaUpdate>()
-                val current = enterEpoch(gga.utcHms, null, now, out) ?: return out + NmeaUpdate.Ignored
+                val current = enterEpoch(gga.utcHms, null, now, out, gga.hasPosition) ?: return out + NmeaUpdate.Ignored
                 if (current.emitted) return out + NmeaUpdate.Ignored
                 current.gga = gga
                 if (!gga.hasPosition) {
@@ -239,7 +241,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
                 val out = mutableListOf<NmeaUpdate>()
                 // Void motion never advances the trusted calendar date. A syntactically
                 // valid UTC may still date the GGA if it agrees with the known day.
-                val current = enterEpoch(rmc.utcHms, rmc.utcMillis?.takeIf { rmc.statusActive }, now, out)
+                val current = enterEpoch(rmc.utcHms, rmc.utcMillis?.takeIf { rmc.statusActive }, now, out, rmc.statusActive)
                     ?: return out + NmeaUpdate.Ignored
                 if (current.emitted) return out + NmeaUpdate.Ignored
                 current.rmc = if (!rmc.statusActive && rmc.utcMillis?.div(86_400_000L) != latestDay) {
@@ -289,7 +291,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
 
     // GGA has no date. Anchor its nearest-day rollover to the last dated RMC, but
     // never synthesize a date on an undated fix. Keep the watermark after flush.
-    private fun enterEpoch(hms: String, utcMillis: Long?, now: Long, out: MutableList<NmeaUpdate>): Epoch? {
+    private fun enterEpoch(hms: String, utcMillis: Long?, now: Long, out: MutableList<NmeaUpdate>, trusted: Boolean): Epoch? {
         val current = epoch
         val time = NmeaParser.timeOfDayNanos(hms)
         if (time == null) {
@@ -310,12 +312,19 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             val days = if (date != null && anchor != null) date - anchor else rollover
             if (days < 0 || (days == 0L && delta < 0L)) return null
             val same = prev != null && days == 0L && delta == 0L
-            latestDay = date ?: anchor?.plus(days)
-            latestTime = time
+            // A void sentence can join its counterpart but cannot move the watermark.
+            if (trusted) {
+                latestDay = date ?: anchor?.plus(days)
+                latestTime = time
+            }
             if (same) return current?.takeIf { it.time == time }
+            if (current?.time == time && current.provisional) {
+                if (trusted) current.provisional = false
+                return current
+            }
         }
         out += flush()
-        return Epoch(time, now).also { epoch = it }
+        return Epoch(time, now, provisional = !trusted).also { epoch = it }
     }
 
     private fun emitIfComplete(epoch: Epoch, waitForHpr: Boolean): NmeaUpdate? {
@@ -370,6 +379,7 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
             rmcActive = rmc?.statusActive,
             hprQuality = timed?.hpr?.quality,
             hprAgeNanos = age,
+            hprOffsetNanos = timed?.let { it.nanos - epoch.firstNanos },
             receivedNanos = epoch.firstNanos,
             utcMillis = rmc?.utcMillis,
             satsUsed = gga?.satsUsed,

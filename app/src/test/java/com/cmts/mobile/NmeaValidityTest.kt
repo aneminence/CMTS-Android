@@ -12,6 +12,47 @@ internal fun NmeaFixAssembler.feed(vararg lines: String) =
     lines.flatMap { onLine(it) }.filterIsInstance<NmeaUpdate.Fix>().map { it.fix }
 
 class NmeaValidityTest {
+    @Test fun voidClockCannotAdvanceTrustedDayOrTime() {
+        for (badTime in listOf("000000", "160000")) {
+            for (bad in listOf(rmcAt(badTime, "V"), nmea("GNGGA,$badTime,,,,,0,00,99.99,,,,,,"))) {
+                val a = NmeaFixAssembler()
+                a.feed(ggaAt("150000"), rmcAt("150000")).single()
+                assertTrue(a.onLine(bad).any { it is NmeaUpdate.NoFix })
+                val recovered = a.feed(rmcAt("150001"), ggaAt("150001")).single()
+                assertEquals(18.52, recovered.speedMps!!, 1e-9)
+                assertEquals(22.0, recovered.altitudeM!!, 0.0)
+            }
+        }
+    }
+
+    @Test fun baselineExpiresFromHprArrivalEvenAfterWaitingForRmc() {
+        for (delay in listOf(0L, 50_000_000L)) {
+            var now = 0L
+            val a = NmeaFixAssembler { now }
+            a.onLine(ggaAt("150000"))
+            now = delay
+            a.onLine(hprAt("150000"))
+            now = 250_000_000L
+            val fix = (a.flush().single() as NmeaUpdate.Fix).fix
+            val gps = fix.gpsSample(fix.receivedNanos, board = false)
+            assertEquals(25.0, gps.freshBaseline(now + delay))
+            assertNull(gps.freshBaseline(now + delay + 1))
+        }
+    }
+
+    @Test fun duplicateRmcDoesNotBreakContinuousMotion() {
+        val a = NmeaFixAssembler()
+        val evidence = NmeaRecordingEvidence()
+        for (time in listOf("150000", "150001")) {
+            a.onLine(ggaAt(time)).forEach(evidence::observe)
+            a.onLine(rmcAt(time)).forEach(evidence::observe)
+            a.onLine(rmcAt(time)).forEach(evidence::observe)
+        }
+        assertFalse(evidence.incomplete)
+        a.onLine(rmcAt("150002", "V")).forEach(evidence::observe)
+        assertTrue(evidence.incomplete)
+    }
+
     @Test fun exactMixedPrecisionInBothOrdersAndAcrossMidnight() {
         for (reverse in listOf(false, true)) {
             val a = NmeaFixAssembler()

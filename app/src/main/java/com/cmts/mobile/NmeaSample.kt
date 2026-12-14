@@ -13,6 +13,7 @@ internal fun NmeaFix.gpsSample(received: Long, board: Boolean): Sample {
         append(";hpr_deg=").append(baselineDeg ?: "-")
         append(";hpr_q=").append(hprQuality ?: "-")
         append(";hpr_age_ns=").append(hprAgeNanos ?: "-")
+        hprOffsetNanos?.let { append(";hpr_offset_ns=").append(it) }
     }
     return Sample("phone.gps", received, utcMillis,
         listOf(latitude, longitude, altitudeM, speedMps, courseDeg, null, null, null), provenance)
@@ -27,8 +28,11 @@ internal class NmeaRecordingEvidence(var usedExternal: Boolean = false) {
 
     fun observe(update: NmeaUpdate) {
         usedExternal = true
-        if (update !is NmeaUpdate.Fix || update.fix.speedMps == null) missing = true
-        else validSpeeds++
+        when (update) {
+            NmeaUpdate.Ignored -> Unit
+            is NmeaUpdate.NoFix -> missing = true
+            is NmeaUpdate.Fix -> if (update.fix.speedMps == null) missing = true else validSpeeds++
+        }
     }
 
     fun canDiscard(distanceMeters: Double) = !usedExternal && TripMetrics.isEmptyTrip(distanceMeters)
@@ -50,6 +54,9 @@ internal fun String.gnssSummary() = when {
 internal fun Sample.freshBaseline(nowNanos: Long): Double? {
     val atAssembly = quality.substringAfter(";hpr_age_ns=", "").substringBefore(';').toLongOrNull() ?: return null
     val limit = NmeaFixAssembler.HPR_MAX_AGE_NANOS
-    if (atAssembly !in 0..limit || nowNanos - nanos !in 0..(limit - atAssembly)) return null
+    if (atAssembly !in 0..limit || nowNanos < nanos) return null
+    // Older recordings only stored the age at assembly. Keep their conservative expiry.
+    val offset = quality.substringAfter(";hpr_offset_ns=", "").substringBefore(';').toLongOrNull() ?: -atAssembly
+    if (nowNanos - nanos - offset !in 0..limit) return null
     return quality.substringAfter(";hpr_deg=", "").substringBefore(';').toDoubleOrNull()?.takeIf { it in 0.0..360.0 }
 }
