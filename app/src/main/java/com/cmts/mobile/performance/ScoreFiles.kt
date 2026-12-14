@@ -2,6 +2,8 @@ package com.cmts.mobile.performance
 
 import com.cmts.mobile.RecordingFinalization
 import com.cmts.mobile.SessionCsvWriter
+import com.cmts.mobile.isSimulatedGnss
+import com.cmts.mobile.missingNmeaQuality
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -103,7 +105,8 @@ internal fun readSessionScoreInput(session: File): ScoreInput<List<SpeedSample>>
             if (c[1] != "phone.gps") return@forEachIndexed
             val speed = c[9].toDoubleOrNull()
             samples += SpeedSample("phone.gps", "gnss", sequence, "session:${session.name}", time,
-                received, utc, speed, c[13].toDoubleOrNull(), speed != null, c[5] == "MOCK")
+                received, utc, speed, c[13].toDoubleOrNull(),
+                valid = speed != null && !c[5].missingNmeaQuality(), mock = c[5].isSimulatedGnss())
         }
         require(samples.isNotEmpty()) { "会话缺少原始 GNSS 速度流" }
         samples

@@ -265,6 +265,7 @@ private data class DashboardModel(
  val moveTime: String,
  val tripDistance: String,
  val heading: String,
+ val baseline: String?,
  val hAcc: String,
  val lat: String,
  val lon: String,
@@ -324,7 +325,7 @@ private fun rememberDashboardModel(replay: ReplayFrame?): DashboardModel {
   "右手正向：横滚左侧抬起、俯仰车头向下、偏航向左；磁北为 0°，未归零。加速度已去重力。"
  val attitudeHint = if (!isFresh(attitudeRaw, now, running)) "姿态无当前数据 / 传感器未就绪"
  else "姿态精度状态：${attitudeRaw?.quality?.substringAfterLast("accuracy_")}（0 不可靠，1 低，2 中，3 高）；磁场干扰会影响偏航"
- val gpsStatus = if(!running) "未采集" else if(!isFresh(gps, now, true)) "等待定位 / 数据超过 3 秒未更新" else "定位更新中 · ${gps?.quality}"
+ val gpsStatus = if(!running) "未采集" else if(!isFresh(gps, now, true)) "等待定位 / 数据超过 3 秒未更新" else "定位更新中 · ${gps?.quality?.gnssSummary()}"
  val rates = listOf(
   "GNSS" to "phone.gps",
   "加计" to "vehicle.accel",
@@ -346,6 +347,9 @@ private fun rememberDashboardModel(replay: ReplayFrame?): DashboardModel {
   moveTime = moveTime,
   tripDistance = tripDistance,
   heading = value(gps, 4),
+  baseline = gps?.takeIf { ";hpr_deg=" in it.quality }?.let {
+   dashboardValue(if (running) it.freshBaseline(now) else null)
+  },
   hAcc = value(gps, 5),
   lat = value(gps, 0, digits = 6),
   lon = value(gps, 1, digits = 6),
@@ -409,7 +413,9 @@ private fun GnssCard(d: DashboardModel) {
    Text("GNSS / WGS84", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
    Text("纬度  ${d.lat} °", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
    Text("经度  ${d.lon} °", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
-   Text("航向  ${d.heading} °", style = MaterialTheme.typography.bodySmall)
+   if (d.baseline != null) {
+    Text("航迹角  ${d.heading} ° · 双天线基线  ${d.baseline} °", style = MaterialTheme.typography.bodySmall)
+   } else Text("航向  ${d.heading} °", style = MaterialTheme.typography.bodySmall)
    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
    for ((label, rate, fresh) in d.rates) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

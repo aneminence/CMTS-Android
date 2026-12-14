@@ -268,7 +268,11 @@ class RecordingFinalizationTest {
         }
     }
 
-    @Test fun mixedFractionNmeaRemainsExportableWithoutChangingParser() {
+    @Test fun equivalentFractionNmeaExportsMeasuredDistance() = checkNmeaExport(sameEpoch = true)
+
+    @Test fun distinctFractionNmeaPreservesMissingSpeedRows() = checkNmeaExport(sameEpoch = false)
+
+    private fun checkNmeaExport(sameEpoch: Boolean) {
         fun sentence(body: String) = "$" + body + "*" + "%02X".format(body.fold(0) { x, c -> x xor c.code })
         val root = temp.newFolder("sessions")
         val dir = File(root, "mixed-epoch").apply { mkdir() }
@@ -276,31 +280,31 @@ class RecordingFinalizationTest {
         var now = start
         val parser = NmeaFixAssembler { now }
         val fixes = mutableListOf<NmeaFix>()
-        // Alternate GGA and RMC whose fractional keys differ in the same receiver second.
-        // This intentionally leaves separated no-speed GGA and valid RMC observations.
+        val fraction = if (sameEpoch) "000" else "500"
         for (i in 0..5) {
             now = start + i * sec
             fixes += parser.onLine(sentence("GNGGA,12000$i.00,3900.0000,N,11700.0000,E,4,15,0.5,5.0,M,0.0,M,,"))
                 .filterIsInstance<NmeaUpdate.Fix>().map { it.fix }
-            fixes += parser.onLine(sentence("GNRMC,12000$i.000,A,3900.0000,N,11700.0000,E,19.44,90.0,121226,,,A"))
+            if (!sameEpoch) now += sec / 2
+            fixes += parser.onLine(sentence("GNRMC,12000$i.$fraction,A,3900.0000,N,11700.0000,E,19.44,90.0,121226,,,A"))
                 .filterIsInstance<NmeaUpdate.Fix>().map { it.fix }
         }
         fixes += parser.flush().filterIsInstance<NmeaUpdate.Fix>().map { it.fix }
-        assertTrue(fixes.any { it.speedMps == null })
-        assertTrue(fixes.any { it.speedMps != null })
+        assertEquals(if (sameEpoch) 6 else 12, fixes.size)
+        assertEquals(6, fixes.count { it.speedMps != null })
         val csv = File(dir, "samples.csv")
         val writer = SessionCsvWriter(csv.bufferedWriter(), { 32L * 1024 * 1024 }, { throw AssertionError(it) })
         fixes.forEachIndexed { i, fix ->
-            val t = start + i * sec / 2L
-            val sample = Sample("phone.gps", t, fix.utcMillis, listOf(fix.latitude, fix.longitude, fix.altitudeM, fix.speedMps))
+            val t = fix.receivedNanos
+            val sample = fix.gpsSample(t, board = false)
             writer.append(sample, i + 1L, t)
             trip.onFix(t, fix.speedMps)
         }
         writer.close()
         val snap = trip.snapshot(6 * sec, start)
-        assertEquals(0.0, snap.distanceMeters, 1e-9)
-        assertEquals(TripMetrics.DistanceStatus.INSUFFICIENT, snap.distanceStatus)
-        assertEquals(RecordingFinalization.Outcome.SAVED_INSUFFICIENT,
+        assertEquals(if (sameEpoch) 50.004 else 0.0, snap.distanceMeters, 1e-9)
+        assertEquals(if (sameEpoch) TripMetrics.DistanceStatus.MEASURED else TripMetrics.DistanceStatus.INSUFFICIENT, snap.distanceStatus)
+        assertEquals(if (sameEpoch) RecordingFinalization.Outcome.SAVED_MEASURED else RecordingFinalization.Outcome.SAVED_INSUFFICIENT,
             RecordingFinalization.close(root, dir, snap, 1_000L, fixes.size.toLong()) {})
         val exported = ByteArrayOutputStream()
         SessionCatalog.copyRawCsv(dir, exported)

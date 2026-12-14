@@ -289,6 +289,20 @@ class SealedRecomputeTest {
         appendLine("6,phone.pressure,4000000000,4000000000,,reported,1013")
     }
 
+    @Test fun closedSessionRetainsNmeaQualityForScoring() {
+        val dir = temp.newFolder()
+        File(dir, "closed.marker").writeText("closed")
+        fun read(quality: String): SpeedSample {
+            File(dir, "samples.csv").writeText(sessionCsv().replaceFirst(",reported,", ",$quality,"))
+            return readSessionScoreInput(dir).value.first()
+        }
+        assertFalse(read("um982_nmea;pos=rmc;speed=rmc").valid)
+        assertTrue(read("a576_uart2_nmea_gga_q8;pos=gga").mock)
+        assertTrue(read("um982_nmea_gga_q8;SIMULATED").mock)
+        assertTrue(read("um982_nmea_gga_q4;pos=gga").valid)
+        assertTrue(read("MOCK").mock)
+    }
+
     @Test fun corruptClosedSessionCannotPublishEvenAfterCompleteRun() {
         val dir = temp.newFolder()
         File(dir, "closed.marker").writeText("closed")

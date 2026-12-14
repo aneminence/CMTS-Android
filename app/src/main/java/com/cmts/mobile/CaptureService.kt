@@ -84,6 +84,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     private val latestRates = mutableMapOf<String, Double?>()
     private var lastUiPostNanos = 0L
     private val trip = TripMetrics.Accumulator()
+    private var nmeaEvidence = NmeaRecordingEvidence()
     private var listenersUp = false
     private var recordHold = false
     private var recordingPaused = false
@@ -133,7 +134,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     private val a576Reader = A576UartReader()
     private class A576Session {
         val lines = NmeaLineBuffer()
-        val fixes = NmeaFixAssembler(SystemClock::elapsedRealtimeNanos)
+        val fixes = NmeaFixAssembler { SystemClock.elapsedRealtimeNanos() }
         var receivedFix = false
     }
 
@@ -234,6 +235,9 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         when (action) {
             "toggle_pause" -> handler.post {
                 if (recordHold) {
+                    // Flush to the side of the boundary where the first sentence arrived.
+                    flushSelectedNmea()
+                    if (!recordHold) return@post
                     recordingPaused = !recordingPaused
                     val paused = recordingPaused
                     if (paused) trip.markDistanceIncomplete()
@@ -291,6 +295,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             }
             else -> {
                 if (recordHold || savingRecording) return
+                flushSelectedNmea()
                 recordHold = true
                 RecordingStateMachine.tryTransition(RecordingState.INITIALIZING)
             }
@@ -409,6 +414,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
 
     private fun applyLocationSource() {
         val source = Live.gnssSource
+        if (recordHold && source != GnssSource.PHONE) nmeaEvidence.usedExternal = true
         if (appliedGnssSource != source) {
             clearPositionSamples()
             appliedGnssSource = source
@@ -473,6 +479,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
 
     private fun stopA576Gnss() {
         if (a576Session == null) return
+        handler.removeCallbacks(nmeaFlush)
         a576Session = null
         handler.removeCallbacks(a576Idle)
         a576Reader.stop()
@@ -546,9 +553,12 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
 
     private fun stopUsbGnss() {
         handler.removeCallbacks(nmeaWait)
-        chosenNmeaPort?.let { port ->
-            nmeaAssemblers[port]?.flush()?.forEach { update ->
-                if (update is NmeaUpdate.Fix) onExternalFix(update, port, GnssSource.EXTERNAL)
+        if (chosenNmeaPort != null) {
+            handler.removeCallbacks(nmeaFlush)
+            if (Live.gnssSource == GnssSource.EXTERNAL) {
+                chosenNmeaPort?.let { port ->
+                    nmeaAssemblers[port]?.let { handleNmeaUpdates(GnssSource.EXTERNAL, port, it.flush()) }
+                }
             }
         }
         UsbSerialHub.removeListener(usbListener)
@@ -567,23 +577,53 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 nmeaPorts.add(port)
                 val chosen = NmeaPortSelector.choose(nmeaPorts)
                 if (chosen != null && chosen != chosenNmeaPort) {
-                    if (recordHold && chosenNmeaPort != null) trip.markDistanceIncomplete()
+                    if (chosenNmeaPort != null) {
+                        flushSelectedNmea()
+                        if (recordHold) trip.markDistanceIncomplete()
+                    }
+                    handler.removeCallbacks(nmeaFlush)
+                    nmeaAssemblers.clear()
                     chosenNmeaPort = chosen
                 }
             }
             val usePort = chosenNmeaPort ?: continue
             if (port != usePort) continue
-            val assembler = nmeaAssemblers.getOrPut(port) { NmeaFixAssembler(SystemClock::elapsedRealtimeNanos) }
+            val assembler = nmeaAssemblers.getOrPut(port) { NmeaFixAssembler { SystemClock.elapsedRealtimeNanos() } }
             handleNmeaLine(GnssSource.EXTERNAL, port, assembler, line)
         }
     }
 
+    private val nmeaFlush = Runnable { flushSelectedNmea() }
+
+    private fun flushSelectedNmea() {
+        handler.removeCallbacks(nmeaFlush)
+        val source = Live.gnssSource
+        val port = when (source) {
+            GnssSource.A576_UART -> 2
+            GnssSource.EXTERNAL -> {
+                if (!usbStarted) return
+                chosenNmeaPort ?: return
+            }
+            GnssSource.PHONE -> return
+        }
+        val assembler = if (source == GnssSource.A576_UART) a576Session?.fixes else nmeaAssemblers[port]
+        if (assembler != null) handleNmeaUpdates(source, port, assembler.flush())
+    }
+
     private fun handleNmeaLine(source: GnssSource, port: Int, assembler: NmeaFixAssembler, line: String) {
-        for (update in assembler.onLine(line)) {
+        if (source != Live.gnssSource) return
+        handleNmeaUpdates(source, port, assembler.onLine(line, waitForHpr = true))
+        handler.removeCallbacks(nmeaFlush)
+        assembler.pendingDelayMs?.let { handler.postDelayed(nmeaFlush, it) }
+    }
+
+    private fun handleNmeaUpdates(source: GnssSource, port: Int, updates: List<NmeaUpdate>) {
+        for (update in updates) {
+            if (recordHold && !recordingPaused) nmeaEvidence.observe(update)
             when (update) {
                 is NmeaUpdate.Fix -> onExternalFix(update, port, source)
                 is NmeaUpdate.NoFix -> {
-                    if (recordHold && Live.gnssSource == source) trip.markDistanceIncomplete()
+                    clearPositionSamples()
                     setGnssStatus(source,
                         if (source == GnssSource.A576_UART) "A576 UART2 · 已收到 NMEA，等待定位" else GnssSourceSettings.noFixStatus())
                 }
@@ -613,7 +653,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         val fix = update.fix
         val received = SystemClock.elapsedRealtimeNanos()
         val board = source == GnssSource.A576_UART
-        val simulated = board && fix.quality.endsWith("_gga_q8")
+        val gps = fix.gpsSample(fix.receivedNanos, board)
+        val simulated = Live.emulator || gps.quality.isSimulatedGnss()
         if (board) {
             handler.removeCallbacks(a576Idle)
             handler.postDelayed(a576Idle, 3000L)
@@ -626,38 +667,24 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         }
         if (perfHold || PerformanceController.holdCapture) {
             PerformanceController.onRawGnss(
-                sampleTimeNanos = received,
+                sampleTimeNanos = gps.nanos,
                 receivedTimeNanos = received,
                 utcMillis = fix.utcMillis,
                 speedMps = fix.speedMps,
                 speedAccuracyMps = null,
-                hasSpeed = fix.speedMps != null,
+                hasSpeed = fix.speedMps != null && !gps.quality.missingNmeaQuality(),
                 mock = simulated,
                 rawReference = if (board) source.recordingSource else "um982:${UsbSerialPorts.portLabel(port)}",
             )
         }
-        accept(update.positionSample(source))
+        accept(gps)
         update.satelliteSample(source)?.let(::accept)
         setGnssStatus(source, when {
-            simulated -> "A576 UART2 · 模拟定位"
+            simulated -> if (board) "A576 UART2 · 模拟定位" else "外接 GNSS · 模拟定位"
+            gps.quality.missingNmeaQuality() -> gps.quality.gnssSummary()
             board -> "A576 UART2 · 已定位"
             else -> GnssSourceSettings.locatedStatus(port)
         })
-    }
-
-    private fun NmeaUpdate.Fix.positionSample(source: GnssSource): Sample {
-        val quality = if (source == GnssSource.A576_UART) {
-            fix.quality.replaceFirst("um982_nmea", "a576_uart2_nmea")
-        } else {
-            fix.quality
-        }
-        return Sample(
-            "phone.gps",
-            receivedNanos,
-            fix.utcMillis,
-            listOf(fix.latitude, fix.longitude, fix.altitudeM, fix.speedMps, fix.headingDeg, null, null, null),
-            quality,
-        )
     }
 
     private fun NmeaUpdate.Fix.satelliteSample(source: GnssSource): Sample? {
@@ -678,7 +705,9 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             GnssSource.A576_UART -> a576Session?.fixes
         }
         val pending = assembler?.pendingFix() ?: return
-        val position = pending.positionSample(source)
+        if (pending.receivedNanos < recordingSegmentStartedNs) return
+        nmeaEvidence.observe(pending)
+        val position = pending.fix.gpsSample(pending.receivedNanos, source == GnssSource.A576_UART)
         recordSample(withEnvironment(attitudeContext(position, phoneGnss = false)))
         recordSample(withEnvironment(position))
         pending.satelliteSample(source)?.let { recordSample(withEnvironment(it)) }
@@ -714,6 +743,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         recordingSegmentStartedNs = SystemClock.elapsedRealtimeNanos()
         Live.startedNanos = recordingSegmentStartedNs
         trip.reset()
+        nmeaEvidence = NmeaRecordingEvidence(Live.gnssSource != GnssSource.PHONE)
         sequence = 0L
         rates.clear()
         folder = File(sessionsRoot, java.util.UUID.randomUUID().toString()).also {
@@ -751,6 +781,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 .put("rotationVector", "phone.rotation_vector: x*sin(theta/2), y*sin(theta/2), z*sin(theta/2), cos(theta/2), heading accuracy radians (negative unavailable); raw Android values")
                 .put("vehicleFrame", "X=device Y (top/forward), Y=-device X (left), Z=device Z (screen outward/up); CSV/phone.* raw with gravity; Dashboard accel shows gravity-removed linear via rotation vector; mountZero rotates live display into calibrated vehicle axes")
                 .put("vehicleAttitude", "vehicle.attitude: roll X, pitch Y, yaw Z degrees; right-handed; roll positive left side up, pitch positive nose down, yaw positive left from magnetic north; Euler singularity at pitch +/-90 deg")
+                .put("nmeaQuality", "v5=RMC course over ground; quality has UTC time-of-day ns, position and motion sources, HPR baseline deg/QF/age ns (exact epoch, max age 250 ms); - means unavailable")
                 .put("gpsValues", "v1 lat, v2 lon, v3 alt, v4 speed m/s, v5 bearing, v6 horiz accuracy m, v7 vertical accuracy m, v8 speed accuracy m/s (API26+ when hasSpeedAccuracy)")
                 .put("status", "incomplete")
                 .put("gnssSource", Live.gnssSource.recordingSource)
@@ -792,7 +823,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             val activeWriter = checkNotNull(writer) { "未找到记录写入器，已保留记录目录" }
             if (!recordingPaused) recordPendingNmea(source)
             val startedNs = Live.startedNanos
-            val tripSnapshot = trip.snapshot(stoppedNs - startedNs, startedNs)
+            val tripSnapshot = nmeaEvidence.protectRecording(trip.snapshot(stoppedNs - startedNs, startedNs))
+            val motionIncomplete = nmeaEvidence.incomplete
             savingRecording = true
             RecordingFinalization.closeAsync(
                 executor = finalizationExecutor,
@@ -803,6 +835,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 endedUtcMs = endedUtc,
                 recordedRows = sequence,
                 updateMetadata = { meta ->
+                    if (motionIncomplete) meta.put("nmeaMotionIncomplete", true)
                     meta.put("mountZeroEnabled", zeroSnapshot.enabled)
                     if (zeroSnapshot.enabled) {
                         zeroSnapshot.basis?.let { b ->
