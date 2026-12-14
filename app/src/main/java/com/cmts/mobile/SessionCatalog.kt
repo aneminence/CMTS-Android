@@ -2,6 +2,7 @@ package com.cmts.mobile
 
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,6 +15,7 @@ data class SessionRecord(
     val distanceMeters: Double?,
     val closed: Boolean,
     val lastModified: Long,
+    val distanceStatus: TripMetrics.DistanceStatus? = null,
 )
 
 /**
@@ -34,7 +36,8 @@ internal object SessionCatalog {
     }
 
     fun needsMetrics(record: SessionRecord): Boolean =
-        record.closed && (record.recordingDurationNs == null || record.movingDurationNs == null || record.distanceMeters == null)
+        record.closed && (record.recordingDurationNs == null || record.movingDurationNs == null ||
+            (record.distanceMeters == null && record.distanceStatus != TripMetrics.DistanceStatus.INSUFFICIENT))
 
     fun listAndEnsure(sessionsRoot: File): List<SessionRecord> {
         return list(sessionsRoot).map { record ->
@@ -47,6 +50,11 @@ internal object SessionCatalog {
         val meta = readMeta(session)
         meta.put("displayName", name)
         writeMeta(session, meta)
+    }
+
+    fun copyRawCsv(session: File, output: OutputStream) {
+        require(File(session, CLOSED).isFile) { "请先停止并保存记录" }
+        File(session, CSV).inputStream().use { it.copyTo(output) }
     }
 
     fun exportBaseName(session: File): String = sanitizeFileName(readRecord(session).displayName)
@@ -137,7 +145,12 @@ internal object SessionCatalog {
             displayName = displayNameOrNull(meta?.optString("displayName")) ?: defaultDisplayName(session, meta),
             recordingDurationNs = meta?.optLong("recordingDurationNs", -1L)?.takeIf { it >= 0 && meta.has("recordingDurationNs") },
             movingDurationNs = meta?.optLong("movingDurationNs", -1L)?.takeIf { it >= 0 && meta.has("movingDurationNs") },
-            distanceMeters = if (meta != null && meta.has("distanceMeters")) meta.optDouble("distanceMeters") else null,
+            distanceMeters = meta?.optDouble("distanceMeters")?.takeIf { it.isFinite() },
+            distanceStatus = when (meta?.optString("distanceStatus")) {
+                "measured" -> TripMetrics.DistanceStatus.MEASURED
+                "insufficient" -> TripMetrics.DistanceStatus.INSUFFICIENT
+                else -> null
+            },
             closed = closed,
             lastModified = session.lastModified(),
         )
