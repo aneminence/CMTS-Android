@@ -150,7 +150,7 @@ internal object RecordingFinalization {
         gps >= 2 && count == recordedRows
     }.getOrDefault(false)
 
-    private fun completeSampleValues(fields: List<String>): Boolean {
+    internal fun completeSampleValues(fields: List<String>): Boolean {
         val values = fields.subList(6, fields.size)
         val widthMatches = when (fields[1]) {
             "phone.pressure" -> values.size == 1

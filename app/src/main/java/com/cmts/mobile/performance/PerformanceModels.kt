@@ -179,6 +179,9 @@ data class AttemptStats(
     val reasons: List<QualityReason> = emptyList(),
 )
 
+/** Control input applied immediately after this many raw rows. null watchdog time means Cancel. */
+data class ScoreControl(val afterSamples: Int, val watchdogNanos: Long?)
+
 data class PerformanceResult(
     val config: PerformanceConfig,
     val phase: PerformancePhase,
@@ -192,6 +195,8 @@ data class PerformanceResult(
     val algorithmVersion: String = PERFORMANCE_ENGINE_VERSION,
     /** Operational zero-speed definition echoed for UI / persistence. */
     val zeroDefinition: String,
+    val inputRows: Int = 0,
+    val controls: List<ScoreControl> = emptyList(),
 ) {
     fun durationSeconds(): Double? = durationNs?.let { it / 1e9 }
 }

@@ -22,6 +22,8 @@ import android.content.res.Configuration
 import com.cmts.mobile.performance.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -210,12 +212,17 @@ private fun ReplayScores(session: File) {
       else -> PerformanceMode.BRAKE_X_TO_Y }
      PerformanceConfig(mode,a,b)
     }.distinct()
-    val raw=withContext(Dispatchers.IO) { rawSpeed(session) }
+    val raw=withContext(Dispatchers.IO) { readSessionScoreInput(session) }
     for(config in configs) {
-     val result=withContext(Dispatchers.IO) { saveScore(session,config,raw) }
+     val result=runInterruptible(Dispatchers.IO) { saveSessionScore(session,config,raw) }
+     if (result == null) {
+      rows += "${config.startSpeedKmh} → ${config.endSpeedKmh} km/h   未完成，不发布成绩"
+      continue
+     }
      rows += "${config.startSpeedKmh} → ${config.endSpeedKmh} km/h   ${dashboardValue(result.durationSeconds(),digits=3)} s   ${result.phase} · ${result.quality} ${result.reasons.joinToString()}"
     }
-   } catch(e: Exception) { rows += "计算失败 · ${e.localizedMessage ?: "请检查边界条件"}" }
+   } catch(e: CancellationException) { throw e }
+   catch(e: Exception) { rows += "计算失败 · ${e.localizedMessage ?: "请检查边界条件"}" }
    finally { busy=false }
   }
  }) { Text(if(busy) "正在计算…" else "应用边界并计算") }
@@ -225,23 +232,4 @@ private fun ReplayScores(session: File) {
  }
  }
  }
-}
-
-private fun rawSpeed(session: File): List<SpeedSample> = File(session,"samples.csv").useLines { lines ->
- lines.drop(1).filter { it.substringAfter(',').startsWith("phone.gps,") }.map { line ->
-  val c=line.split(',')
-  val speed=c.getOrNull(9)?.toDoubleOrNull()
-  SpeedSample("phone.gps","gnss",c[0].toLong(),"session:${session.name}",c[2].toLong(),c[3].toLong(),
-   c[4].toLongOrNull(),speed,c.getOrNull(13)?.toDoubleOrNull(),speed?.isFinite()==true,c[5]=="MOCK")
- }.toList().also { require(it.isNotEmpty()) { "会话缺少原始 GNSS 速度流" } }
-}
-
-@Synchronized
-private fun saveScore(session: File, config: PerformanceConfig, raw: List<SpeedSample>): PerformanceResult {
- require(File(session,"closed.marker").isFile)
- val result=PerformanceEngine().recompute(config,raw)
- val source=File(session,"samples.csv")
- val handle=AttemptHandle(session.name,session,config,java.io.StringWriter().buffered(),source,true)
- PerformanceRepository(session).writeResult(handle,result)
- return result
 }
