@@ -23,7 +23,7 @@ internal class SessionCsvWriter(
 
     init {
         try {
-            output.write("sequence,source,sample_elapsed_ns,callback_elapsed_ns,utc_ms,quality,v1,v2,v3,v4,v5,v6,v7,v8\n")
+            output.write("$SESSION_CSV_HEADER\n")
             output.flush()
         } catch (e: Exception) {
             runCatching { output.close() }
@@ -103,3 +103,5 @@ internal class SessionCsvWriter(
 
     private companion object { const val MIN_SPACE = 10L * 1024 * 1024 }
 }
+
+internal const val SESSION_CSV_HEADER = "sequence,source,sample_elapsed_ns,callback_elapsed_ns,utc_ms,quality,v1,v2,v3,v4,v5,v6,v7,v8"

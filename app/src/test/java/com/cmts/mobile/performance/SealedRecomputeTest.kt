@@ -264,10 +264,49 @@ class SealedRecomputeTest {
         blocked(repo, h.dir)
     }
 
+    @Test fun legacyLowTargetSurvivesConfigValidation() {
+        val repo = PerformanceRepository(temp.newFolder())
+        val cfg = config.copy(endSpeedKmh = 0.4, zero = ZeroSpeedConfig(accelLaunchSpeedKmh = 0.2))
+        val h = start(repo, cfg)
+        val file = repo.writeResult(h, PerformanceEngine().recompute(cfg, samples))
+        val old = JSONObject(file.readText()).put("schema", 1)
+        val source = old.getJSONObject("config").put("schema", 1)
+        source.getJSONObject("zero").remove("accelLaunchSpeedKmh")
+        File(h.dir, "config.json").writeText(source.toString())
+        file.writeText(old.toString())
+        assertEquals(0.4, repo.listAttempts().single().endSpeedKmh, 0.0)
+        assertEquals(0.2, repo.loadLatestResult(h.dir)!!.second.config.zero.accelLaunchSpeedKmh, 0.0)
+        blocked(repo, h.dir)
+    }
+
+    private fun sessionCsv() = buildString {
+        appendLine("sequence,source,sample_elapsed_ns,callback_elapsed_ns,utc_ms,quality,v1,v2,v3,v4,v5,v6,v7,v8")
+        for (s in samples) {
+            append("${s.sequence},phone.gps,${s.sampleTimeNanos},${s.receivedTimeNanos},,reported,1,2,,${s.speedMps},,,,0.1")
+            if (s.sequence % 2L == 0L) append(",")
+            appendLine()
+        }
+        appendLine("6,phone.pressure,4000000000,4000000000,,reported,1013")
+    }
+
+    @Test fun corruptClosedSessionCannotPublishEvenAfterCompleteRun() {
+        val dir = temp.newFolder()
+        File(dir, "closed.marker").writeText("closed")
+        val csv = sessionCsv()
+        for (bad in listOf(csv.replaceFirst("sequence", "broken"), csv + "123,phone.g",
+            csv + "7,phone.gps,1,1,,reported,1,2,,3", csv.replace("1013", "bad"))) {
+            File(dir, "samples.csv").writeText(bad)
+            assertThrows(IllegalArgumentException::class.java) {
+                saveSessionScore(dir, config, readSessionScoreInput(dir))
+            }
+            assertTrue(publishedScores(dir).isEmpty())
+        }
+    }
+
     @Test fun closedSessionDoesNotPublishIncompleteOrChangedRawInput() {
         val dir = temp.newFolder()
-        val source = File(dir, "samples.csv").apply { writeText(samples.joinToString("\n") { it.sequence.toString() }) }
-        fun read() = readSessionScoreInput(dir) { lines -> lines.map { samples[it.toInt() - 1] }.toList() }
+        val source = File(dir, "samples.csv").apply { writeText(sessionCsv()) }
+        fun read() = readSessionScoreInput(dir)
         assertTrue(runCatching { read() }.isFailure)
         val marker = File(dir, "closed.marker").apply { writeText("closed") }
         val input = read()

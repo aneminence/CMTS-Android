@@ -337,7 +337,7 @@ class PerformanceRepository(private val root: File) {
                 .put("rejectMock", config.quality.rejectMock)
                 .put("rejectNegativeSpeed", config.quality.rejectNegativeSpeed))
 
-        fun configFromJson(o: JSONObject): PerformanceConfig {
+        fun configFromJson(o: JSONObject, legacyDefinition: String? = null): PerformanceConfig {
             val schema = o.optInt("schema", 1)
             require(schema == 1 || schema == 2) { "不支持的成绩参数格式" }
             val version = if (schema == 2) o.getString("algorithmVersion") else o.optString("algorithmVersion", "unknown")
@@ -353,6 +353,10 @@ class PerformanceRepository(private val root: File) {
                     accelLaunchSpeedKmh = when {
                         schema == 2 || zero.has("accelLaunchSpeedKmh") -> zero.getDouble("accelLaunchSpeedKmh")
                         version == "perf-engine-1.0.0" -> zero.getDouble("launchSpeedKmh")
+                        version == "perf-engine-1.1.0" && legacyDefinition != null ->
+                            Regex("""(?:^|, )accelLaunch=([^ ]+) km/h(?:,|$)""")
+                                .find(legacyDefinition)?.groupValues?.get(1)?.toDoubleOrNull()
+                                ?: ZeroSpeedConfig().accelLaunchSpeedKmh
                         else -> ZeroSpeedConfig().accelLaunchSpeedKmh // Legacy display only, never a replay input.
                     },
                     stationaryHoldMs = zero.getLong("stationaryHoldMs"),
@@ -457,16 +461,10 @@ class PerformanceRepository(private val root: File) {
                 }
             }
             val source = o.getJSONObject("config")
-            val config = configFromJson(source)
-            // 1.1 stored the actual threshold only in its generated definition. Display only.
-            val recordedLaunch = if (schema == 1 && config.algorithmVersion == "perf-engine-1.1.0" &&
-                !source.getJSONObject("zero").has("accelLaunchSpeedKmh")) {
-                Regex("""(?:^|, )accelLaunch=([^ ]+) km/h(?:,|$)""")
-                    .find(o.getString("zeroDefinition"))?.groupValues?.get(1)?.toDoubleOrNull()
-            } else null
+            // Recover the 1.1 display threshold before PerformanceConfig validates the target.
+            val definition = o.getString("zeroDefinition")
             return PerformanceResult(
-                config = if (recordedLaunch == null) config else
-                    config.copy(zero = config.zero.copy(accelLaunchSpeedKmh = recordedLaunch)),
+                config = configFromJson(source, if (schema == 1) definition else null),
                 inputRows = if (schema == 2) o.getInt("inputRows") else 0,
                 phase = PerformancePhase.valueOf(o.getString("phase")),
                 quality = QualityTier.valueOf(o.getString("quality")),
@@ -484,7 +482,7 @@ class PerformanceRepository(private val root: File) {
                     reasons = reasons,
                 ),
                 algorithmVersion = o.getString("algorithmVersion"),
-                zeroDefinition = o.getString("zeroDefinition"),
+                zeroDefinition = definition,
                 controls = controls,
             )
         }

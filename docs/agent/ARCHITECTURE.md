@@ -24,6 +24,8 @@
 
 ## 性能成绩封存（管理 #122 候选）
 
+- ScoreFiles 与 SessionCsvWriter 共用表头。读取时逐行校验后再筛选 phone.gps，兼容外接 GNSS 的 8 个测量值和手机的 9 个测量值。结构校验无法识别格式合法的数值篡改。
+
 - PerformancePersistence 串行关闭速度流；PerformanceRepository 用相同参数重放每个速度样本及有作用的 Watchdog、取消事件，核对实时终态后才发布 result-v1.json。schema 2 的原版（origin=sealed-attempt）本身即封存凭证。参数包含独立 accelLaunchSpeedKmh；配置、原始 CSV、控制序列和行数分别绑定 SHA-256。控制序列按读取行数而非 GNSS 序号插入，保留重复软复位。
 - 重算从原版而非最近派生结果取证。同一输入流解析并计算摘要，发布前复查；同版本须复现相同结果，跨版本须保持输入、控制及终态可复现。派生版本记录 originalAlgorithmVersion（原配置）、originalExecutionVersion（原版执行）、algorithmVersion（本次执行）、原版摘要和原时间、距离、质量。ScoreFiles 写独立临时文件、同步后原子建硬链接，同名冲突重取下一版本；不覆盖旧文件。
 - 回放整段录制不冒充实时尝试：另验 closed.marker，读取 samples.csv 并在会话目录以 closed-session 标记另存。该入口只计算录制速度序列，不推断实时的手动取消或 Watchdog。仅浏览历史不做全量重放，摘要不是防伪签名。

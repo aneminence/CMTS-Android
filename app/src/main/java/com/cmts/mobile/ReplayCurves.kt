@@ -212,7 +212,7 @@ private fun ReplayScores(session: File) {
       else -> PerformanceMode.BRAKE_X_TO_Y }
      PerformanceConfig(mode,a,b)
     }.distinct()
-    val raw=withContext(Dispatchers.IO) { rawSpeed(session) }
+    val raw=withContext(Dispatchers.IO) { readSessionScoreInput(session) }
     for(config in configs) {
      val result=runInterruptible(Dispatchers.IO) { saveSessionScore(session,config,raw) }
      if (result == null) {
@@ -232,13 +232,4 @@ private fun ReplayScores(session: File) {
  }
  }
  }
-}
-
-private fun rawSpeed(session: File) = readSessionScoreInput(session) { lines ->
- lines.drop(1).filter { it.substringAfter(',').startsWith("phone.gps,") }.map { line ->
-  val c=line.split(',')
-  val speed=c.getOrNull(9)?.toDoubleOrNull()
-  SpeedSample("phone.gps","gnss",c[0].toLong(),"session:${session.name}",c[2].toLong(),c[3].toLong(),
-   c[4].toLongOrNull(),speed,c.getOrNull(13)?.toDoubleOrNull(),speed?.isFinite()==true,c[5]=="MOCK")
- }.toList().also { require(it.isNotEmpty()) { "会话缺少原始 GNSS 速度流" } }
 }

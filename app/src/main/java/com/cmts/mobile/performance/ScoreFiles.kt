@@ -1,5 +1,6 @@
 package com.cmts.mobile.performance
 
+import com.cmts.mobile.SESSION_CSV_HEADER
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -82,12 +83,34 @@ internal fun publishScore(
 }
 
 /** A closed recording is a separate input type, not a live performance attempt. */
-internal fun readSessionScoreInput(
-    session: File,
-    parse: (Sequence<String>) -> List<SpeedSample>,
-): ScoreInput<List<SpeedSample>> {
+internal fun readSessionScoreInput(session: File): ScoreInput<List<SpeedSample>> {
     check(File(session, "closed.marker").isFile) { "录制尚未结束，不能计算" }
-    return readScoreInput(File(session, "samples.csv")) { parse(it.bufferedReader().lineSequence()) }
+    return readScoreInput(File(session, "samples.csv")) { stream ->
+        val reader = stream.bufferedReader()
+        require(reader.readLine() == SESSION_CSV_HEADER) { "录制表头无效" }
+        val samples = mutableListOf<SpeedSample>()
+        reader.lineSequence().forEachIndexed { index, line ->
+            val c = line.split(',')
+            fun invalid(): Nothing = throw IllegalArgumentException("录制第 ${index + 2} 行格式无效")
+            if (c.size < 7 || c[1].isBlank() || c[5].isBlank()) invalid()
+            val sequence = c[0].toLongOrNull() ?: invalid()
+            val time = c[2].toLongOrNull() ?: invalid()
+            val received = c[3].toLongOrNull() ?: invalid()
+            val utc = if (c[4].isEmpty()) null else c[4].toLongOrNull() ?: invalid()
+            if (sequence < 0 || time < 0 || received < 0) invalid()
+            for (i in 6 until c.size) {
+                if (c[i].isNotEmpty() && c[i].toDoubleOrNull()?.isFinite() != true) invalid()
+            }
+            if (c[1] != "phone.gps") return@forEachIndexed
+            // External GNSS writes eight values. Android Location adds bearing accuracy.
+            if (c.size !in 14..15) invalid()
+            val speed = c[9].toDoubleOrNull()
+            samples += SpeedSample("phone.gps", "gnss", sequence, "session:${session.name}", time,
+                received, utc, speed, c[13].toDoubleOrNull(), speed != null, c[5] == "MOCK")
+        }
+        require(samples.isNotEmpty()) { "会话缺少原始 GNSS 速度流" }
+        samples
+    }
 }
 
 internal fun saveSessionScore(
