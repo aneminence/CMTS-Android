@@ -130,6 +130,24 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     private var gpsUp = false
     private var externalGnssHold = false
     private var usbStarted = false
+    @Volatile private var usbListener: GnssUsbListener? = null
+    private var lastUsbFixNs: Long? = null
+    private var hasExternalFix = false
+    private val usbIdle = Runnable { expireUsbIfNeeded() }
+
+    private fun expireUsbIfNeeded() {
+        val last = lastUsbFixNs ?: return
+        if (!usbStarted || Live.gnssSource != GnssSource.EXTERNAL) return
+        val remaining = GnssValidity.USB_NS - (SystemClock.elapsedRealtimeNanos() - last)
+        if (remaining > 0L) {
+            handler.removeCallbacks(usbIdle)
+            handler.postDelayed(usbIdle, (remaining + 999_999L) / 1_000_000L)
+            return
+        }
+        nmeaBuffers.clear() // No sentence may straddle a silent link.
+        clearPositionSamples("timeout")
+        setGnssStatus(GnssSource.EXTERNAL, "外接 GNSS · 定位已超时，等待新定位")
+    }
     private var appliedGnssSource = GnssSource.PHONE
     private val a576Reader = A576UartReader()
     private class A576Session {
@@ -141,7 +159,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     private var a576Session: A576Session? = null
     private val a576Idle = Runnable {
         if (a576Session != null && Live.gnssSource == GnssSource.A576_UART) {
-            clearPositionSamples()
+            clearPositionSamples("timeout")
             setGnssStatus(GnssSource.A576_UART, "A576 UART2 · 等待有效 NMEA 定位")
         }
     }
@@ -155,15 +173,18 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             main.post { Live.gnssStatus = "已连接紫板，但未发现 NMEA 数据口" }
         }
     }
-    private val usbListener = object : UsbByteListener {
+    // Hub generation protects the reader, but work may already be queued on our handler.
+    private inner class GnssUsbListener(val deviceName: String) : UsbByteListener {
         override fun onBytes(port: Int, data: ByteArray) {
+            val arrival = SystemClock.elapsedRealtimeNanos()
             handler.post {
-                if (usbStarted && Live.gnssSource == GnssSource.EXTERNAL) handleUsbBytes(port, data)
+                if (usbListener === this && usbStarted && Live.gnssSource == GnssSource.EXTERNAL)
+                    handleUsbBytes(port, data, arrival)
             }
         }
         override fun onCounts(counts: LongArray) = Unit
         override fun onStatus(message: String) {
-            handler.post { handleUsbStatus(message) }
+            handler.post { if (usbListener === this) handleUsbStatus(message) }
         }
     }
     private val usbReceiver = object : BroadcastReceiver() {
@@ -172,23 +193,15 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    if (device != null && device.deviceName == UsbSerialHub.deviceName()) {
-                        handler.post {
-                            usbStarted = false
-                            if (recordHold && Live.gnssSource == GnssSource.EXTERNAL) trip.markDistanceIncomplete()
-                            main.post {
-                                if (Live.gnssSource == GnssSource.EXTERNAL) {
-                                    Live.gnssStatus = "外接模块已拔出，未改回手机 GNSS。请重新连接或改选「手机 GNSS」。"
-                                }
-                            }
-                        }
+                    val listener = usbListener ?: return
+                    if (device?.deviceName == listener.deviceName) handler.post {
+                        if (usbListener === listener) handleUsbStatus("接收已结束：USB 已断开")
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    if (Live.gnssSource == GnssSource.EXTERNAL && externalGnssHold) {
+                    if (device != null && UsbSerialPorts.isGnssBridge(device.vendorId, device.productId)) {
                         handler.post {
-                            usbStarted = false
-                            startUsbGnss()
+                            if (Live.gnssSource == GnssSource.EXTERNAL && externalGnssHold) startUsbGnss()
                         }
                     }
                 }
@@ -240,7 +253,11 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                     if (!recordHold) return@post
                     recordingPaused = !recordingPaused
                     val paused = recordingPaused
-                    if (paused) trip.markDistanceIncomplete()
+                    if (paused) {
+                        trip.markDistanceIncomplete()
+                        // Only the recording pauses. Live remote streaming and performance continue.
+                        if (recordHold) recordGap(gnssGap(SystemClock.elapsedRealtimeNanos(), appliedGnssSource, "pause"))
+                    }
                     else recordingSegmentStartedNs = SystemClock.elapsedRealtimeNanos()
                     main.post { Live.recordingPaused = paused; Live.status = if (paused) "记录已暂停" else "记录中" }
                 }
@@ -328,6 +345,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             }
             CLIENT_EXTERNAL_GNSS -> {
                 externalGnssHold = false
+                if (appliedGnssSource != GnssSource.PHONE && appliedGnssSource == Live.gnssSource)
+                    retireExternal("release")
                 applyLocationSource()
                 if (recordHold && Live.gnssSource != GnssSource.PHONE) trip.markDistanceIncomplete()
             }
@@ -416,7 +435,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         val source = Live.gnssSource
         if (recordHold && source != GnssSource.PHONE) nmeaEvidence.usedExternal = true
         if (appliedGnssSource != source) {
-            clearPositionSamples()
+            if (appliedGnssSource != GnssSource.PHONE) retireExternal("source_change")
+            else clearPositionSamples("source_change")
             appliedGnssSource = source
         }
         if (source != GnssSource.PHONE) stopPhoneGnss()
@@ -429,8 +449,33 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         }
     }
 
-    private fun clearPositionSamples() {
+    private fun recordGap(gap: Sample) {
+        try {
+            recordSample(gap)
+        } catch (error: Exception) {
+            fail(error)
+        }
+    }
+
+    private fun retireExternal(reason: String) {
+        // Save the last observation only to its recording, never to live UI or the next connection.
+        if (recordHold && !recordingPaused) {
+            try {
+                if (recordPendingNmea(appliedGnssSource)) hasExternalFix = true
+            } catch (error: Exception) { fail(error) }
+        }
+        clearPositionSamples(reason)
+    }
+
+    private fun clearPositionSamples(reason: String, observationNs: Long = SystemClock.elapsedRealtimeNanos()) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val hadPosition = latestSamples.containsKey("phone.gps") || hasExternalFix
+        hasExternalFix = false
+        handler.removeCallbacks(usbIdle)
+        lastUsbFixNs = null
         if (recordHold) trip.markDistanceIncomplete()
+        handler.removeCallbacks(gnssFallback)
+        fallbackScheduled = false
         val keys = listOf("phone.gps", "phone.satellites")
         keys.forEach { key ->
             latestSamples.remove(key)
@@ -441,6 +486,16 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         main.post {
             Live.samples = Live.samples - keys
             Live.rates = Live.rates - keys
+        }
+        if (hadPosition) {
+            if (remoteHold) RemoteBridge.onGnssLoss(now)
+            if (perfHold || PerformanceController.holdCapture) {
+                PerformanceController.onRawGnss(now, now, null, null, null, false, false, GNSS_GAP)
+            }
+            if (recordHold && !recordingPaused) {
+                if (appliedGnssSource != GnssSource.PHONE) nmeaEvidence.observe(NmeaUpdate.NoFix(reason))
+                recordGap(gnssGap(observationNs, appliedGnssSource, reason))
+            }
         }
     }
 
@@ -468,8 +523,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             } },
             failed = { error -> handler.post {
                 if (a576Session === session) {
+                    retireExternal("read_error")
                     stopA576Gnss()
-                    clearPositionSamples()
                     Log.w(A576UartReader.TAG, "UART2 capture failed", error)
                     setGnssStatus(source, "A576 UART2 读取失败：${error.message}")
                 }
@@ -532,7 +587,9 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         nmeaBuffers.clear()
         nmeaAssemblers.clear()
         chosenNmeaPort = null
-        UsbSerialHub.addListener(usbListener)
+        val listener = GnssUsbListener(device.deviceName)
+        usbListener = listener
+        UsbSerialHub.addListener(listener)
         val ok = UsbSerialHub.acquire(
             application,
             UsbHubOwner.GNSS,
@@ -542,7 +599,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             saveDir = null,
         )
         if (!ok) {
-            UsbSerialHub.removeListener(usbListener)
+            UsbSerialHub.removeListener(listener)
+            usbListener = null
             return
         }
         usbStarted = true
@@ -553,15 +611,11 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
 
     private fun stopUsbGnss() {
         handler.removeCallbacks(nmeaWait)
-        if (chosenNmeaPort != null) {
-            handler.removeCallbacks(nmeaFlush)
-            if (Live.gnssSource == GnssSource.EXTERNAL) {
-                chosenNmeaPort?.let { port ->
-                    nmeaAssemblers[port]?.let { handleNmeaUpdates(GnssSource.EXTERNAL, port, it.flush()) }
-                }
-            }
-        }
-        UsbSerialHub.removeListener(usbListener)
+        handler.removeCallbacks(usbIdle)
+        lastUsbFixNs = null
+        if (chosenNmeaPort != null) handler.removeCallbacks(nmeaFlush)
+        usbListener?.let(UsbSerialHub::removeListener)
+        usbListener = null
         UsbSerialHub.release(UsbHubOwner.GNSS)
         usbStarted = false
         chosenNmeaPort = null
@@ -570,7 +624,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         nmeaAssemblers.clear()
     }
 
-    private fun handleUsbBytes(port: Int, data: ByteArray) {
+    private fun handleUsbBytes(port: Int, data: ByteArray, arrival: Long) {
+        expireUsbIfNeeded()
         val lines = nmeaBuffers.getOrPut(port) { NmeaLineBuffer() }.append(data)
         for (line in lines) {
             if (NmeaParser.looksLikeNmea(line)) {
@@ -578,8 +633,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 val chosen = NmeaPortSelector.choose(nmeaPorts)
                 if (chosen != null && chosen != chosenNmeaPort) {
                     if (chosenNmeaPort != null) {
-                        flushSelectedNmea()
-                        if (recordHold) trip.markDistanceIncomplete()
+                        retireExternal("port_change")
                     }
                     handler.removeCallbacks(nmeaFlush)
                     nmeaAssemblers.clear()
@@ -589,7 +643,7 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
             val usePort = chosenNmeaPort ?: continue
             if (port != usePort) continue
             val assembler = nmeaAssemblers.getOrPut(port) { NmeaFixAssembler { SystemClock.elapsedRealtimeNanos() } }
-            handleNmeaLine(GnssSource.EXTERNAL, port, assembler, line)
+            handleNmeaLine(GnssSource.EXTERNAL, port, assembler, line, arrival)
         }
     }
 
@@ -610,20 +664,21 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         if (assembler != null) handleNmeaUpdates(source, port, assembler.flush())
     }
 
-    private fun handleNmeaLine(source: GnssSource, port: Int, assembler: NmeaFixAssembler, line: String) {
+    private fun handleNmeaLine(source: GnssSource, port: Int, assembler: NmeaFixAssembler, line: String, arrival: Long = SystemClock.elapsedRealtimeNanos()) {
         if (source != Live.gnssSource) return
-        handleNmeaUpdates(source, port, assembler.onLine(line, waitForHpr = true))
+        val updates = assembler.onLine(line, waitForHpr = true, receivedNanos = arrival)
+        handleNmeaUpdates(source, port, updates, assembler.pendingSince ?: arrival)
         handler.removeCallbacks(nmeaFlush)
         assembler.pendingDelayMs?.let { handler.postDelayed(nmeaFlush, it) }
     }
 
-    private fun handleNmeaUpdates(source: GnssSource, port: Int, updates: List<NmeaUpdate>) {
+    private fun handleNmeaUpdates(source: GnssSource, port: Int, updates: List<NmeaUpdate>, observationNs: Long = SystemClock.elapsedRealtimeNanos()) {
         for (update in updates) {
             if (recordHold && !recordingPaused) nmeaEvidence.observe(update)
             when (update) {
                 is NmeaUpdate.Fix -> onExternalFix(update, port, source)
                 is NmeaUpdate.NoFix -> {
-                    clearPositionSamples()
+                    clearPositionSamples("no_fix", observationNs)
                     setGnssStatus(source,
                         if (source == GnssSource.A576_UART) "A576 UART2 · 已收到 NMEA，等待定位" else GnssSourceSettings.noFixStatus())
                 }
@@ -633,18 +688,24 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
     }
 
     private fun handleUsbStatus(message: String) {
-        if (!message.startsWith("接收已结束")) return
-        usbStarted = false
-        if (Live.gnssSource == GnssSource.EXTERNAL) {
-            if (recordHold) trip.markDistanceIncomplete()
-            val unplugged = message.contains("USB 已断开") || message.contains("拔出")
-            main.post {
-                Live.gnssStatus = if (unplugged) {
-                    "外接模块已拔出，未改回手机 GNSS。请重新连接或改选「手机 GNSS」。"
-                } else {
-                    message
-                }
-            }
+        if (!usbStarted || !message.startsWith("接收已结束")) return
+        if (appliedGnssSource == GnssSource.EXTERNAL) retireExternal("disconnect")
+        stopUsbGnss()
+        val unplugged = message.contains("USB 已断开") || message.contains("拔出")
+        setGnssStatus(GnssSource.EXTERNAL, if (unplugged)
+            "外接模块已拔出，未改回手机 GNSS。请重新连接或改选「手机 GNSS」。" else message)
+    }
+
+    private var fallbackScheduled = false
+    private val gnssFallback = object : Runnable {
+        override fun run() {
+            fallbackScheduled = false
+            if (!remoteHold || destroyed || appliedGnssSource != Live.gnssSource) return
+            val gps = latestSamples["phone.gps"] ?: return
+            if (GnssValidity.expired(gps, SystemClock.elapsedRealtimeNanos())) return
+            val delay = RemoteBridge.publishGnssIfIdle(gps) ?: return
+            fallbackScheduled = true
+            handler.postDelayed(this, delay)
         }
     }
 
@@ -655,6 +716,22 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         val board = source == GnssSource.A576_UART
         val gps = fix.gpsSample(fix.receivedNanos, board)
         val simulated = Live.emulator || gps.quality.isSimulatedGnss()
+        if (!board) {
+            expireUsbIfNeeded()
+            if (GnssValidity.expired(gps, received)) {
+                // A stalled handler must not turn buffered bytes into a fresh observation.
+                if (recordHold && !recordingPaused) {
+                    try {
+                        recordSample(withEnvironment(gps))
+                        recordGap(gnssGap(gps.nanos, source, "stale_buffer"))
+                    } catch (error: Exception) { fail(error) }
+                    trip.markDistanceIncomplete()
+                }
+                return
+            }
+            lastUsbFixNs = gps.nanos
+            expireUsbIfNeeded()
+        }
         if (board) {
             handler.removeCallbacks(a576Idle)
             handler.postDelayed(a576Idle, 3000L)
@@ -677,7 +754,14 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                 rawReference = if (board) source.recordingSource else "um982:${UsbSerialPorts.portLabel(port)}",
             )
         }
+        hasExternalFix = true
         accept(gps)
+        if (remoteHold && !fallbackScheduled) {
+            // Let an active IMU send at its usual cadence. A slow or absent IMU
+            // cannot indefinitely suppress a new GNSS measurement.
+            fallbackScheduled = true
+            handler.postDelayed(gnssFallback, 100L)
+        }
         update.satelliteSample(source)?.let(::accept)
         setGnssStatus(source, when {
             simulated -> if (board) "A576 UART2 · 模拟定位" else "外接 GNSS · 模拟定位"
@@ -694,28 +778,30 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
         return Sample("phone.satellites", receivedNanos, null, listOf(visible, used), reference)
     }
 
-    private fun recordPendingNmea(source: GnssSource) {
+    private fun recordPendingNmea(source: GnssSource): Boolean {
         if (source != appliedGnssSource) {
             trip.markDistanceIncomplete()
-            return
+            return false
         }
         val assembler = when (source) {
-            GnssSource.PHONE -> return
+            GnssSource.PHONE -> return false
             GnssSource.EXTERNAL -> chosenNmeaPort?.let(nmeaAssemblers::get)
             GnssSource.A576_UART -> a576Session?.fixes
         }
-        val pending = assembler?.pendingFix() ?: return
-        if (pending.receivedNanos < recordingSegmentStartedNs) return
+        val pending = assembler?.pendingFix() ?: return false
+        if (pending.receivedNanos < recordingSegmentStartedNs) return false
         nmeaEvidence.observe(pending)
         val position = pending.fix.gpsSample(pending.receivedNanos, source == GnssSource.A576_UART)
         recordSample(withEnvironment(attitudeContext(position, phoneGnss = false)))
         recordSample(withEnvironment(position))
         pending.satelliteSample(source)?.let { recordSample(withEnvironment(it)) }
+        return true
     }
 
     private fun tearDownListeners() {
         LaunchCalibration.cancel()
         if (!listenersUp) return
+        if (appliedGnssSource != GnssSource.PHONE) clearPositionSamples("release")
         stopUsbGnss()
         stopA576Gnss()
         runCatching { locations.unregisterGnssStatusCallback(satelliteCallback) }
@@ -970,6 +1056,8 @@ class CaptureService : Service(), SensorEventListener, LocationListener {
                     sample.source == "vehicle.gyro" ||
                     sample.source == "phone.gyro"
                 ) {
+                    if (lastUsbFixNs?.let { SystemClock.elapsedRealtimeNanos() - it >= GnssValidity.USB_NS } == true)
+                        expireUsbIfNeeded()
                     RemoteBridge.onImuSample(latestSamples)
                 }
             }

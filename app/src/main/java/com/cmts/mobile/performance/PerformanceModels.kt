@@ -1,7 +1,7 @@
 package com.cmts.mobile.performance
 
 /** Algorithm version stamped into every result. Bump when formulas or zero-speed rules change. */
-const val PERFORMANCE_ENGINE_VERSION = "perf-engine-1.1.0"
+const val PERFORMANCE_ENGINE_VERSION = "perf-engine-1.2.0"
 
 enum class PerformanceMode {
     /** 0 → X km/h: start after leaving accelLaunch and not falling back to it, then to end. */

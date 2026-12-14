@@ -430,7 +430,7 @@ private fun LandscapePeekChrome(title: String, onStart: () -> Unit, onStop: () -
   val lastGood = remember { mutableStateMapOf<String, String>() }
   fun display(key: String, sample: Sample?, index: Int, scale: Double = 1.0, digits: Int = 1): String {
    val raw = dashboardValue(if (isFresh(sample, now, live)) sample?.values?.getOrNull(index) else null, scale, digits)
-   if (key == "spd") return raw
+   if (key != "prs") return raw
    if (raw != "—") lastGood[key] = raw
    return lastGood[key] ?: raw
   }
@@ -664,13 +664,13 @@ private fun MainCaptureScreen(
    val summarySamples = frame?.samples ?: Live.samples
    val summaryNow = frame?.nanos ?: summaryHeartbeat.let { SystemClock.elapsedRealtimeNanos() }
    val live = frame != null || Live.running || Live.serviceAlive
-   // Hold non-speed readouts so brief GNSS gaps / map identity swaps do not flash to em-dash.
+   // Never retain GNSS numbers after the source has been invalidated.
    val lastGood = remember { mutableStateMapOf<String, String>() }
    fun summary(key: String, source: String, index: Int, scale: Double = 1.0, digits: Int = 1): String {
     val sample = summarySamples[source]
     val fresh = isFresh(sample, summaryNow, live)
     val raw = dashboardValue(if (fresh) sample?.values?.getOrNull(index) else null, scale, digits)
-    if (key == "spd") return raw
+    if (key != "prs") return raw
     if (raw != "—") lastGood[key] = raw
     return lastGood[key] ?: raw
    }
@@ -902,7 +902,7 @@ private fun MainCaptureScreen(
        .getOrDefault(bounds.maxHeight).coerceIn(1, bounds.maxHeight.coerceAtLeast(1))
       val map = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(bounds.maxWidth, visibleHeight))
       layout(bounds.maxWidth, bounds.maxHeight) { map.placeRelative(0, 0) }
-     }, replayTrack, controlsOnStart = false)
+     }, replayTrack, controlsOnStart = false, hasReplayFix = frame?.samples?.containsKey("phone.gps") == true)
     }
    }
    if(sheet.bottomSheetState.currentValue != SheetValue.Expanded) {
@@ -964,7 +964,7 @@ private fun MainCaptureScreen(
       val width = (bounds.maxWidth - covered).coerceAtLeast(1)
       val map = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, bounds.maxHeight))
       layout(bounds.maxWidth, bounds.maxHeight) { map.placeRelative(if (panelOnEndNow) 0 else covered, 0) }
-     }, replayTrack, controlsOnStart = controlsOnStart)
+     }, replayTrack, controlsOnStart = controlsOnStart, hasReplayFix = frame?.samples?.containsKey("phone.gps") == true)
      Surface(
       color = MaterialTheme.colorScheme.surface,
       contentColor = MaterialTheme.colorScheme.onSurface,

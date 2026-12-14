@@ -29,4 +29,25 @@ class OutboundFrameQueueTest {
         assertEquals(listOf(5, 6, 2, 3), List(4) { queue.take()!!.single().toInt() })
         queue.close()
     }
+
+    @Test fun slowSubscriberCannotLoseTheOnlyBreakBeforeRecovery() {
+        val queue = OutboundFrameQueue(sampleLimit = 8)
+        queue.sample(byteArrayOf(0))
+        queue.sample(byteArrayOf(1), boundary = true)
+        (2..20).forEach { queue.sample(byteArrayOf(it.toByte())) }
+        queue.control(byteArrayOf(99))
+        assertEquals(listOf(99, 1, 14, 15, 16, 17, 18, 19, 20), List(9) { queue.take()!!.single().toInt() })
+        queue.close()
+        assertNull(queue.take())
+    }
+
+    @Test fun consecutiveLossBurstsRemainBoundedAndPrecedeTheLastRecovery() {
+        val queue = OutboundFrameQueue(sampleLimit = 3)
+        repeat(1000) {
+            queue.sample(byteArrayOf(0), boundary = true)
+            queue.sample(byteArrayOf(1))
+        }
+        assertEquals(listOf(0, 0, 1), List(3) { queue.take()!!.single().toInt() })
+        queue.close()
+    }
 }

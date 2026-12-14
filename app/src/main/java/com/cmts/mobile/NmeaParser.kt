@@ -220,15 +220,17 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
         return (limit - (elapsedNanos() - current.firstNanos)).coerceAtLeast(0L) / 1_000_000L
     }
 
-    fun onLine(line: String, waitForHpr: Boolean = false): List<NmeaUpdate> {
+    fun onLine(line: String, waitForHpr: Boolean = false, receivedNanos: Long = elapsedNanos()): List<NmeaUpdate> {
         val parsed = NmeaParser.split(line) ?: return emptyList()
-        val now = elapsedNanos()
+        val now = receivedNanos
         return when (parsed.type) {
             "GGA" -> {
                 val gga = NmeaParser.parseGga(parsed.fields) ?: return emptyList()
                 val out = mutableListOf<NmeaUpdate>()
                 val current = enterEpoch(gga.utcHms, null, now, out, gga.hasPosition) ?: return out + NmeaUpdate.Ignored
-                if (current.emitted) return out + NmeaUpdate.Ignored
+                if (current.emitted) {
+                    return out + if (gga.hasPosition) NmeaUpdate.Ignored else NmeaUpdate.NoFix("GGA 未锁定")
+                }
                 current.gga = gga
                 if (!gga.hasPosition) {
                     current.ggaVoid = true
@@ -245,7 +247,9 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
                 // valid UTC may still date the GGA if it agrees with the known day.
                 val current = enterEpoch(rmc.utcHms, rmc.utcMillis?.takeIf { rmc.statusActive }, now, out, rmc.statusActive)
                     ?: return out + NmeaUpdate.Ignored
-                if (current.emitted) return out + NmeaUpdate.Ignored
+                if (current.emitted) {
+                    return out + if (rmc.statusActive) NmeaUpdate.Ignored else NmeaUpdate.NoFix("RMC 状态无效")
+                }
                 current.rmc = if (!rmc.statusActive && rmc.utcMillis?.div(86_400_000L) != latestDay) {
                     rmc.copy(utcMillis = null)
                 } else rmc
@@ -320,7 +324,10 @@ class NmeaFixAssembler(private val elapsedNanos: () -> Long = { System.nanoTime(
                 else -> 0L
             }
             val days = if (date != null && anchor != null) date - anchor else rollover
-            if (days < 0 || (days == 0L && delta < 0L)) return null
+            // Unlocked receivers can reset their time to zero before noon as well.
+            // Let that explicit invalidation through without advancing the watermark.
+            val resetClock = !trusted && time == 0L
+            if (!resetClock && (days < 0 || (days == 0L && delta < 0L))) return null
             val same = prev != null && days == 0L && delta == 0L
             // A void sentence can join its counterpart but cannot move the watermark.
             if (trusted) {

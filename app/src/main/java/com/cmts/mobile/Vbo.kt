@@ -56,11 +56,26 @@ object Vbo {
  fun export(session: File, writer: Writer): Int {
   require(File(session, "closed.marker").exists()) { "记录尚未关闭，不能导出 VBO" }
   val csv = File(session, "samples.csv")
+  // Win's VboReader + SampleEnricher already support this channel. Only use
+  // it when the CSV carries a real discontinuity; no extra or synthetic UTC rows.
+  val segmented = csv.bufferedReader().useLines { lines ->
+   lines.any { line ->
+    val sourceAt = line.indexOf(',') + 1
+    line.startsWith("$GNSS_GAP,", sourceAt) || (line.startsWith("phone.gps,", sourceAt) && run {
+     val cells = line.split(',', limit = 11)
+     cells.getOrNull(4)?.toLongOrNull() == null ||
+      cells.getOrNull(9)?.toDoubleOrNull()?.isFinite() != true
+    })
+   }
+  }
+  var segmentStart = false
   val names = listOf("time", "Elapsed_time", "velocity", "heading", "lat", "long", "height",
    "Vehicle_Acc_X", "Vehicle_Acc_Y", "Vehicle_Acc_Z", "Vehicle_Gyro_X", "Vehicle_Gyro_Y", "Vehicle_Gyro_Z",
-   "Vehicle_Roll", "Vehicle_Pitch", "Vehicle_Yaw", "Horizontal_Accuracy", "Vertical_Accuracy", "Sample_Elapsed_ns", "UTC_ms", "Mock_or_Simulated")
+   "Vehicle_Roll", "Vehicle_Pitch", "Vehicle_Yaw", "Horizontal_Accuracy", "Vertical_Accuracy", "Sample_Elapsed_ns", "UTC_ms", "Mock_or_Simulated") +
+   if (segmented) listOf("CMTS_remote_distance") else emptyList()
   val headers = listOf("time", "Elapsed time", "velocity kmh", "heading", "latitude", "longitude", "height") + names.drop(7)
-  val units = listOf("s", "s", "km/h", "deg", "arcmin", "arcmin", "m") + List(3) { "m/s2" } + List(3) { "deg/s" } + List(3) { "deg" } + listOf("m", "m", "ns", "ms", "flag")
+  val units = listOf("s", "s", "km/h", "deg", "arcmin", "arcmin", "m") + List(3) { "m/s2" } + List(3) { "deg/s" } + List(3) { "deg" } + listOf("m", "m", "ns", "ms", "flag") +
+   if (segmented) listOf("flag") else emptyList()
   var count = 0
   var start = 0L
   // A merged fix is written after the first sentence. Its latest IMU callback can
@@ -72,6 +87,11 @@ object Vbo {
    if (cells.size < 6) return@forEach
    val source = cells[1]; val nanos = cells[2].toLongOrNull() ?: return@forEach
    val values = cells.drop(6).map { it.toDoubleOrNull()?.takeIf(Double::isFinite) }
+   if (source == GNSS_GAP) {
+    segmentStart = true
+    history.clear()
+    return@forEach
+   }
    if (source != "phone.gps") {
     if (source == "vehicle.accel" || source == "vehicle.gyro" || source == "vehicle.attitude") {
      val buffer = history.getOrPut(source) { ArrayDeque() }
@@ -80,7 +100,10 @@ object Vbo {
     }
     return@forEach
    }
-   val millis = cells[4].toLongOrNull() ?: return@forEach
+   val millis = cells[4].toLongOrNull() ?: run {
+    segmentStart = true
+    return@forEach
+   }
    val lat = values.getOrNull(0) ?: return@forEach
    val lon = values.getOrNull(1) ?: return@forEach
    if (count == 0) {
@@ -94,7 +117,13 @@ object Vbo {
    }
    val data: List<Double?> = listOf((nanos - start) / 1e9, values.getOrNull(3)?.times(3.6), values.getOrNull(4), lat * 60, -lon * 60, values.getOrNull(2)) +
     sensor("vehicle.accel") + sensor("vehicle.gyro", 180 / Math.PI) + sensor("vehicle.attitude") +
-    listOf(values.getOrNull(5), values.getOrNull(6), nanos.toDouble(), millis.toDouble(), when { cells[5].isSimulatedGnss() -> 1.0; cells[5].missingNmeaQuality() -> null; else -> 0.0 })
+    listOf(values.getOrNull(5), values.getOrNull(6), nanos.toDouble(), millis.toDouble(), when { cells[5].isSimulatedGnss() -> 1.0; cells[5].missingNmeaQuality() -> null; else -> 0.0 }) +
+    if (segmented) listOf(when {
+     values.getOrNull(3) == null -> 3.0
+     segmentStart -> 2.0
+     else -> 1.0
+    }) else emptyList()
+   segmentStart = values.getOrNull(3) == null
    writer.write(utc.format(Instant.ofEpochMilli(millis)) + " " + data.joinToString(" ") { it?.let { number -> String.format(Locale.US, "%.9f", number) } ?: "NaN" } + "\n")
    count++
   } }
