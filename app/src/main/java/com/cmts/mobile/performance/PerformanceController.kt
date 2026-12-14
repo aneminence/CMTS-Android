@@ -363,7 +363,7 @@ object PerformanceController {
     fun recomputeAttempt(filesDir: File, attemptDir: File): Pair<Int, PerformanceResult> {
         val repo = ensureRepo(filesDir)
         val out = repo.recompute(attemptDir)
-        historyRevision++
+        main.post { historyRevision++ }
         publishMessage("已重算为 result-v${out.first}（不覆盖旧版本）")
         return out
     }
@@ -372,6 +372,11 @@ object PerformanceController {
 
     private fun persistSegment(seg: LiveSegment, result: PerformanceResult?) {
         val io = persistence ?: return
+        // Idle continuous attempts are housekeeping, not published history. Never publish then delete.
+        if (cycle.stayArmed && !seg.started && result?.phase == PerformancePhase.Invalid) {
+            io.discard(seg.handle) { main.post { historyRevision++ } }
+            return
+        }
         val epoch = resultEpoch
         io.finish(seg.handle, result) {
             main.post { historyRevision++ }
@@ -425,7 +430,6 @@ object PerformanceController {
             releaseLocked(msg)
             return
         }
-        discardIdleSegmentsLocked()
         try {
             startSegmentsLocked(configs)
         } catch (e: Exception) {
@@ -435,18 +439,6 @@ object PerformanceController {
         cycle.onArmed()
         publishLocked()
         publishMessage("$msg · 已自动待命下一轮")
-    }
-
-    /**
-     * In continuous mode a segment that never started (e.g. waited past the arm timeout) would
-     * leave an empty Invalid attempt every round; drop those so 历史 is not flooded.
-     */
-    private fun discardIdleSegmentsLocked() {
-        for (seg in segments) {
-            if (seg.started) continue
-            if (seg.engine.snapshot().phase != PerformancePhase.Invalid) continue
-            persistence?.discard(seg.handle) { main.post { historyRevision++ } }
-        }
     }
 
     private fun releaseLocked(msg: String) {

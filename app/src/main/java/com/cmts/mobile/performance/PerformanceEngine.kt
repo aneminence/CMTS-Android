@@ -10,6 +10,8 @@ package com.cmts.mobile.performance
  */
 class PerformanceEngine {
     private var config: PerformanceConfig? = null
+    private var inputCount = 0
+    private val controls = mutableListOf<ScoreControl>()
     private var phase: PerformancePhase = PerformancePhase.Idle
     private var quality: QualityTier = QualityTier.PASS
     private val reasons: MutableList<QualityReason> = mutableListOf()
@@ -82,7 +84,8 @@ class PerformanceEngine {
 
     private fun arm(cfg: PerformanceConfig) {
         clearAttempt()
-        config = cfg
+        // A saved label describes the source, not the implementation running now.
+        config = cfg.copy(algorithmVersion = PERFORMANCE_ENGINE_VERSION)
         phase = PerformancePhase.Armed
         quality = QualityTier.PASS
         reasons.clear()
@@ -90,13 +93,16 @@ class PerformanceEngine {
     }
 
     private fun cancel() {
-        if (phase == PerformancePhase.Idle || phase == PerformancePhase.Completed) return
+        if (phase !in ACTIVE) return
+        controls += ScoreControl(inputCount, null)
         note(QualityReason.CANCELLED)
         quality = QualityTier.FAIL
         phase = PerformancePhase.Cancelled
     }
 
     private fun clearAttempt() {
+        inputCount = 0
+        controls.clear()
         config = null
         phase = PerformancePhase.Idle
         quality = QualityTier.PASS
@@ -125,6 +131,11 @@ class PerformanceEngine {
         if (phase !in ACTIVE) return
         val last = lastAccepted
         if (last != null && nowNanos - last.receivedTimeNanos > cfg.quality.maxSampleAgeNs) {
+            // Waiting can reset the stationary band without ending the attempt.
+            // With no intervening sample a repeated soft reset has no additional effect.
+            if (controls.lastOrNull()?.afterSamples != inputCount) {
+                controls += ScoreControl(inputCount, nowNanos)
+            }
             // Waiting: soft-recover (phone GNSS often >1s gaps). Running: hard fail.
             if (phase == PerformancePhase.Running || phase == PerformancePhase.FinishCandidate) {
                 fail(QualityReason.WATCHDOG_STALE)
@@ -135,13 +146,16 @@ class PerformanceEngine {
             return
         }
         val anchor = runStartedAtNanos ?: armedAtNanos
-        if (anchor != null && nowNanos - anchor > cfg.timeoutNs) fail(QualityReason.TIMEOUT)
+        if (anchor != null && nowNanos - anchor > cfg.timeoutNs) {
+            controls += ScoreControl(inputCount, nowNanos)
+            fail(QualityReason.TIMEOUT)
+        }
     }
 
     private fun onSample(sample: SpeedSample) {
         val cfg = config ?: return
+        inputCount++ // Includes trailing rows if a whole recording is supplied offline.
         if (phase !in ACTIVE) return
-
         if (armedAtNanos == null) armedAtNanos = sample.sampleTimeNanos
 
         val reject = classifyReject(cfg, sample)
@@ -575,6 +589,8 @@ class PerformanceEngine {
             ),
             algorithmVersion = cfg.algorithmVersion,
             zeroDefinition = zeroDef,
+            inputRows = inputCount,
+            controls = controls.toList(),
         )
     }
 
