@@ -7,7 +7,7 @@
 | 模块 | 主要文件 | 职责 |
 |------|----------|------|
 | 界面入口与浮动面板 | `MainActivity.kt` | Compose 主界面、横竖屏 Peek/半开/全屏、录制按钮与长按停止、定位源切换入口 |
-| 采集服务 | `CaptureService.kt` | 前台服务；在 HandlerThread 采集并写盘；主线程更新 `Live` 显示状态 |
+| 采集服务 | `CaptureService.kt` | 前台服务。在 HandlerThread 采集样本并交给写入器，后台 I/O 线程处理停录，主线程更新 `Live` |
 | 样本模型 | `Model.kt` | 统一 `Sample` 等数据结构；仍保留 `SensorDataSource` 扩展契约 |
 | 定位源 | `GnssSource.kt`、`NmeaParser.kt` | 手机 GNSS、外接 USB GNSS 或 A576 板载 UART2。`NmeaFixAssembler` 同一 UTC 历元最多输出一次定位 |
 | USB 串口 | `UsbSerialHub.kt`、`UsbSerialPorts.kt`、`UsbDebugActivity.kt` | CH344Q / CH340 共享会话；调试页与后台定位共用连接，应用不发送模块配置命令 |
@@ -20,7 +20,7 @@
 | 远程 | `remote/RemoteWsServer.kt`、`RemoteProtocol.kt`、`RemoteSamplePayload.kt`、`RemoteDiscovery.kt` | 局域网 WebSocket 服务端与发现 |
 | 录制状态 | `RecordingState.kt` | 本端录制状态机；暂停目前不是独立协议状态 |
 
-采集和写入在 HandlerThread，主线程更新显示。前台 location 服务由可见 Activity 发起；`START_NOT_STICKY`，避免进程恢复时未经用户操作重新采集。屏幕旋转不终止服务。WakeLock 在服务销毁时释放，系统强杀仍可能丢失尾部未刷盘数据。
+采集 HandlerThread 顺序处理传感器和定位回调。`SessionCsvWriter` 在独立线程写入原始样本。前台 location 服务由可见 Activity 发起，`onStartCommand` 返回 `START_STICKY`。屏幕旋转不终止服务。WakeLock 在服务销毁时释放，系统强杀仍可能丢失尾部未刷盘数据。
 
 ## 性能成绩封存（管理 #122 候选）
 
@@ -35,6 +35,8 @@
 A576 输入由 `CaptureService` 获取和释放。串口字节进入 `NmeaLineBuffer` 和 `NmeaFixAssembler`，解出的定位采用现有 `phone.gps` 样本通道，记录来源为 `a576_uart2`。GGA 质量码 8 的板载输入在界面显示为模拟定位。切换手机定位时，服务先核实系统提供 GPS provider。
 
 `MainActivity` / Dashboard 观察进程内 `Live` 状态，不直接写原始传感器。`CaptureService` 是采集、写盘、对外接 GNSS 与远程样本的中心。远程和性能测试从采集侧取数，不另开一套定位源。Windows 客户端不在本仓库，只通过局域网协议与导出文件交互。
+
+正常停止时，`CaptureService` 固定停止时刻，将选中外接源的待处理 NMEA 定位按接收时刻写入会话，并计算里程快照。后台 I/O 线程排空 `SessionCsvWriter`，由 `RecordingFinalization` 校验静止会话的 CSV，或写入里程证据与关闭标记。采集线程继续处理其他客户端的回调。目录缓存保留未知里程标识，原始 CSV 的导出与重新打开共用关闭标记。
 
 ## 通信协议与数据格式
 

@@ -1,6 +1,7 @@
 package com.cmts.mobile.performance
 
-import com.cmts.mobile.SESSION_CSV_HEADER
+import com.cmts.mobile.RecordingFinalization
+import com.cmts.mobile.SessionCsvWriter
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -87,7 +88,7 @@ internal fun readSessionScoreInput(session: File): ScoreInput<List<SpeedSample>>
     check(File(session, "closed.marker").isFile) { "录制尚未结束，不能计算" }
     return readScoreInput(File(session, "samples.csv")) { stream ->
         val reader = stream.bufferedReader()
-        require(reader.readLine() == SESSION_CSV_HEADER) { "录制表头无效" }
+        require(reader.readLine() == SessionCsvWriter.HEADER) { "录制表头无效" }
         val samples = mutableListOf<SpeedSample>()
         reader.lineSequence().forEachIndexed { index, line ->
             val c = line.split(',')
@@ -98,12 +99,8 @@ internal fun readSessionScoreInput(session: File): ScoreInput<List<SpeedSample>>
             val received = c[3].toLongOrNull() ?: invalid()
             val utc = if (c[4].isEmpty()) null else c[4].toLongOrNull() ?: invalid()
             if (sequence < 0 || time < 0 || received < 0) invalid()
-            for (i in 6 until c.size) {
-                if (c[i].isNotEmpty() && c[i].toDoubleOrNull()?.isFinite() != true) invalid()
-            }
+            if (!RecordingFinalization.completeSampleValues(c)) invalid()
             if (c[1] != "phone.gps") return@forEachIndexed
-            // External GNSS writes eight values. Android Location adds bearing accuracy.
-            if (c.size !in 14..15) invalid()
             val speed = c[9].toDoubleOrNull()
             samples += SpeedSample("phone.gps", "gnss", sequence, "session:${session.name}", time,
                 received, utc, speed, c[13].toDoubleOrNull(), speed != null, c[5] == "MOCK")

@@ -294,7 +294,8 @@ class SealedRecomputeTest {
         File(dir, "closed.marker").writeText("closed")
         val csv = sessionCsv()
         for (bad in listOf(csv.replaceFirst("sequence", "broken"), csv + "123,phone.g",
-            csv + "7,phone.gps,1,1,,reported,1,2,,3", csv.replace("1013", "bad"))) {
+            csv + "7,phone.gps,1,1,,reported,1,2,,3", csv.replace("1013", "bad"),
+            csv + "7,phone.accel,1,1,,reported,1,2")) {
             File(dir, "samples.csv").writeText(bad)
             assertThrows(IllegalArgumentException::class.java) {
                 saveSessionScore(dir, config, readSessionScoreInput(dir))
