@@ -67,7 +67,11 @@ internal class PerformancePersistence(
 
     fun discard(pending: Pending, onRemoved: () -> Unit) {
         worker.execute {
-            try { if (repository.discardAttempt(pending.handle.join())) onRemoved() }
+            try {
+                val handle = pending.handle.join()
+                if (pending.failure.get() != null) repository.closeSamples(handle)
+                else if (repository.discardAttempt(handle)) onRemoved()
+            }
             catch (e: Exception) { report(pending, e) }
         }
     }
