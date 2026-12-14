@@ -15,17 +15,19 @@ object TripMetrics {
     const val MOVING_SPEED_THRESHOLD_MPS = MOVING_SPEED_THRESHOLD_KMH / 3.6
     const val MAX_INTERVAL_NS = 5_000_000_000L
     const val VERSION = 1
+    // At most one nominal 1 Hz fix at either recording edge may fall outside the window.
+    private const val STATIONARY_EDGE_TOLERANCE_NS = 1_000_000_000L
+
+    enum class DistanceStatus { STATIONARY, MEASURED, INSUFFICIENT }
 
     data class Snapshot(
         val recordingDurationNs: Long,
         val movingDurationNs: Long,
         val distanceMeters: Double,
+        val distanceStatus: DistanceStatus = if (distanceMeters > 0) DistanceStatus.MEASURED else DistanceStatus.INSUFFICIENT,
     )
 
     data class SpeedFix(val timeNs: Long, val speedMps: Double?)
-
-    /** A stopped session with no moving distance is discarded, not saved as a record. */
-    fun isEmptyTrip(distanceMeters: Double): Boolean = !distanceMeters.isFinite() || distanceMeters <= 0.0
 
     fun integrate(fixes: List<SpeedFix>, recordingDurationNs: Long): Snapshot {
 
@@ -53,20 +55,53 @@ object TripMetrics {
         private var previous: SpeedFix? = null
         private var movingDurationNs = 0L
         private var distanceMeters = 0.0
+        private var firstFixNs: Long? = null
+        private var evidenceComplete = true
+        private var allBelowThreshold = true
+
+        fun markDistanceIncomplete() {
+            evidenceComplete = false
+        }
 
         fun reset() {
             previous = null
             movingDurationNs = 0L
             distanceMeters = 0.0
+            firstFixNs = null
+            evidenceComplete = true
+            allBelowThreshold = true
         }
 
-        fun onFix(timeNs: Long, speedMps: Double?) {
+        fun onFix(timeNs: Long, speedMps: Double?, positionValid: Boolean = true) {
+            if (firstFixNs == null) firstFixNs = timeNs
+            val previousTime = previous?.timeNs
+            val speedValid = speedMps != null && speedMps.isFinite() && speedMps >= 0.0
+            if (!speedValid || !positionValid ||
+                (previousTime != null && (timeNs <= previousTime || timeNs - previousTime > MAX_INTERVAL_NS))) {
+                markDistanceIncomplete()
+            }
+            if (speedValid && speedMps >= MOVING_SPEED_THRESHOLD_MPS) allBelowThreshold = false
             val added = integrate(listOfNotNull(previous, SpeedFix(timeNs, speedMps)), 0L)
             movingDurationNs += added.movingDurationNs
             distanceMeters += added.distanceMeters
             previous = SpeedFix(timeNs, speedMps)
         }
 
-        fun snapshot(recordingDurationNs: Long) = Snapshot(recordingDurationNs.coerceAtLeast(0L), movingDurationNs, distanceMeters)
+        fun snapshot(recordingDurationNs: Long, recordingStartNs: Long? = null): Snapshot {
+            val duration = recordingDurationNs.coerceAtLeast(0L)
+            val first = firstFixNs
+            val last = previous?.timeNs
+            val complete = evidenceComplete && recordingStartNs != null && first != null && last != null &&
+                last > first && first - recordingStartNs in 0..STATIONARY_EDGE_TOLERANCE_NS &&
+                duration - (last - recordingStartNs) in 0..STATIONARY_EDGE_TOLERANCE_NS
+            val status = when {
+                !distanceMeters.isFinite() -> DistanceStatus.INSUFFICIENT
+                !complete -> DistanceStatus.INSUFFICIENT
+                distanceMeters > 0 -> DistanceStatus.MEASURED
+                allBelowThreshold -> DistanceStatus.STATIONARY
+                else -> DistanceStatus.INSUFFICIENT
+            }
+            return Snapshot(duration, movingDurationNs, distanceMeters, status)
+        }
     }
 }

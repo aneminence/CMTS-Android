@@ -180,7 +180,9 @@ fun RecordsScreen(
 private fun recordSubtitle(record: SessionRecord): String {
  val state = if (record.closed) "已保存 · 点击回放" else "进行中或意外中断"
  val duration = record.recordingDurationNs?.let { formatTripDuration(it) }
- val distance = record.distanceMeters?.let { formatTripDistance(it) }
+ val distance = if (record.distanceStatus == TripMetrics.DistanceStatus.INSUFFICIENT) {
+  record.distanceMeters?.let { "已累计 ${formatTripDistance(it)}；里程依据不足" } ?: "里程依据不足 · 原始数据已保留"
+ } else record.distanceMeters?.let { formatTripDistance(it) }
  return listOfNotNull(state, duration, distance).joinToString(" · ")
 }
 

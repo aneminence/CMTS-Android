@@ -107,14 +107,6 @@ class TripMetricsTest {
     }
 
     @Test
-    fun emptyTripIsNotSaved() {
-        assertTrue(TripMetrics.isEmptyTrip(0.0))
-        assertTrue(TripMetrics.isEmptyTrip(Double.NaN))
-        assertTrue(TripMetrics.isEmptyTrip(-0.0))
-        assertFalse(TripMetrics.isEmptyTrip(0.01))
-    }
-
-    @Test
     fun sanitizeStripsPathCharacters() {
         assertEquals("a_b_c", SessionCatalog.sanitizeFileName("a/b\\c"))
         assertEquals("cmts-session", SessionCatalog.sanitizeFileName("   "))

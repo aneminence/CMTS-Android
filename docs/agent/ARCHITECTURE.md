@@ -28,6 +28,8 @@ A576 输入由 `CaptureService` 获取和释放。串口字节进入 `NmeaLineBu
 
 `MainActivity` / Dashboard 观察进程内 `Live` 状态，不直接写原始传感器。`CaptureService` 是采集、写盘、对外接 GNSS 与远程样本的中心。远程和性能测试从采集侧取数，不另开一套定位源。Windows 客户端不在本仓库，只通过局域网协议与导出文件交互。
 
+正常停止时先排空 `SessionCsvWriter`，再由 `RecordingFinalization` 给会话写入里程证据与关闭标记。目录缓存保留未知里程标识，原始 CSV 的导出与重新打开共用关闭标记；不修改远程协议。
+
 ## 通信协议与数据格式
 
 - 远程 WebSocket 协议 v0.1（`hello` / `subscribe` / `sample` / `record` 等）。协议 SSOT 在 Windows 仓库；本端实现见 `remote/` 与 `docs/REMOTE_WS_V0.1_NOTES.md`。
