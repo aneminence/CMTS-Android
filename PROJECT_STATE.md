@@ -3,8 +3,8 @@
 - 整段录制计算成绩前校验 CSV 表头、基础字段、测量数值和 GNSS 列数。旧版 1.1 成绩在校验终速前恢复起步阈值，仍只读。
 
 - 仓库：https://github.com/aneminence/CMTS-Android ，本地目录 `CMTS-Android`
-- 当前软件版本：`0.1.9` / `versionCode` 10，包名 `com.cmts.mobile`，显示名 CMTS
-- 默认分支：`master`（0.1.9 已推主线；标签与 GitHub Release 为 v0.1.9）
+- 当前软件版本：`0.1.10` / `versionCode` 11，包名 `com.cmts.mobile`，显示名 CMTS
+- 默认分支：`master`（预览版标签 v0.1.10）
 - 最近一次更新：2026-12-08 Asia/Shanghai，CMTS · Android开发（发布 0.1.9 Release）
 
 对照当前源码整理。以下另行标明录制保护候选分支的行为；已发布版本不变。

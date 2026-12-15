@@ -1,7 +1,7 @@
 # CMTS Android
 
 **Chassis Master Test Suite — 手机端 Standalone MVP**
-当前版本：**0.1.9**（`versionCode` 10）· 包名 `com.cmts.mobile` · 显示名 CMTS
+当前版本：**0.1.10 Preview**（`versionCode` 11）· 包名 `com.cmts.mobile` · 显示名 CMTS
 
 手机端 GNSS + IMU 采集、Compose 地图仪表、会话导出、姿态/坡度、回放曲线，以及独立的 **Performance Test（车辆性能测试）**（含回放离线计分）模块。定位源可在手机 GNSS 与外接 GNSS 之间切换（当前支持 UM982），并可通过局域网连接 Windows 客户端。
 Windows 客户端（`Chassis Master Test Suite`）为本仓库只读参考，**不在此仓库修改**。
@@ -12,7 +12,7 @@ Agent / 开发入口：[AGENTS.md](AGENTS.md) · [CONTEXT_INDEX.md](CONTEXT_INDE
 
 ## 项目简介 / Overview
 
-**2026-12-14 主线更新**
+**0.1.10 Preview · 2026-12-15**
 
 - 停录时，里程依据不足的记录会保留原始数据，方便后续核查。
 - 性能成绩仅从已封存的记录重算，同时保存计算参数和版本。
@@ -29,7 +29,7 @@ CMTS Android 面向底盘与动力学路测场景：在真机上以前台服务�
 
 ---
 
-## 主要功能 / Features（0.1.9）
+## 主要功能 / Features（0.1.10）
 
 ### 地图与界面
 
@@ -206,6 +206,12 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 ---
 
 ## 功能更新记录 / Changelog
+
+### 0.1.10 Preview · 2026-12-15
+
+- 外接 NMEA 按定位时刻合帧，过滤无效车速和过期航向。
+- 里程依据不足时保留原始记录。性能成绩只从封存记录重算，同时保存计算参数和版本。
+- versionCode 11。预览附件为调试签名 APK，不含本机高德 Key，高德底图可能不可用。实车定位和成绩仍待验证。
 
 ### 0.1.9 — 2026-12-08
 
