@@ -63,14 +63,23 @@ object Vbo {
   val units = listOf("s", "s", "km/h", "deg", "arcmin", "arcmin", "m") + List(3) { "m/s2" } + List(3) { "deg/s" } + List(3) { "deg" } + listOf("m", "m", "ns", "ms", "flag")
   var count = 0
   var start = 0L
-  val latest = mutableMapOf<String, Pair<Long, List<Double?>>>()
+  // A merged fix is written after the first sentence. Its latest IMU callback can
+  // now be in the future. Retain only the three exported channels, with a bound.
+  val history = mutableMapOf<String, ArrayDeque<Pair<Long, List<Double?>>>>()
   val utc = DateTimeFormatter.ofPattern("HHmmss.SSS", Locale.US).withZone(ZoneOffset.UTC)
   csv.bufferedReader().useLines { lines -> lines.drop(1).forEach { line ->
    val cells = line.split(',')
    if (cells.size < 6) return@forEach
    val source = cells[1]; val nanos = cells[2].toLongOrNull() ?: return@forEach
    val values = cells.drop(6).map { it.toDoubleOrNull()?.takeIf(Double::isFinite) }
-   if (source != "phone.gps") { latest[source] = nanos to values; return@forEach }
+   if (source != "phone.gps") {
+    if (source == "vehicle.accel" || source == "vehicle.gyro" || source == "vehicle.attitude") {
+     val buffer = history.getOrPut(source) { ArrayDeque() }
+     buffer.addLast(nanos to values)
+     if (buffer.size > 256) buffer.removeFirst()
+    }
+    return@forEach
+   }
    val millis = cells[4].toLongOrNull() ?: return@forEach
    val lat = values.getOrNull(0) ?: return@forEach
    val lon = values.getOrNull(1) ?: return@forEach
@@ -80,12 +89,12 @@ object Vbo {
     writer.write("File created on $date\n\n[header]\n${headers.joinToString("\n")}\n\n[channel units]\n${units.joinToString("\n")}\n\n[comments]\nCMTS Android; UTC; WGS84; latitude north positive arcmin, longitude west positive arcmin.\nNaN = unavailable; GNSS rows only; latest preceding IMU sample up to 0.2s old.\nVehicle axes: X forward, Y left, Z up (phone flat, screen up, top toward nose). Acceleration includes gravity. Vehicle_Yaw is right-handed from magnetic north (NOT GNSS heading).\nFull-rate sensor timestamps, quality and raw rotation vectors remain in CSV + metadata.\n\n[SessionData]\nSessionId:${session.name}\n\n[column names]\n${names.joinToString(" ")}\n\n[data]\n")
    }
    fun sensor(key: String, scale: Double = 1.0): List<Double?> {
-    val sample = latest[key]
-    return List(3) { index -> if (sample != null && nanos - sample.first in 0..200_000_000L) sample.second.getOrNull(index)?.times(scale) else null }
+    val sample = history[key]?.asSequence()?.filter { nanos - it.first in 0..200_000_000L }?.maxByOrNull { it.first }
+    return List(3) { index -> sample?.second?.getOrNull(index)?.times(scale) }
    }
    val data: List<Double?> = listOf((nanos - start) / 1e9, values.getOrNull(3)?.times(3.6), values.getOrNull(4), lat * 60, -lon * 60, values.getOrNull(2)) +
     sensor("vehicle.accel") + sensor("vehicle.gyro", 180 / Math.PI) + sensor("vehicle.attitude") +
-    listOf(values.getOrNull(5), values.getOrNull(6), nanos.toDouble(), millis.toDouble(), if (cells[5].contains("MOCK") || cells[5].contains("SIMULATED")) 1.0 else 0.0)
+    listOf(values.getOrNull(5), values.getOrNull(6), nanos.toDouble(), millis.toDouble(), when { cells[5].isSimulatedGnss() -> 1.0; cells[5].missingNmeaQuality() -> null; else -> 0.0 })
    writer.write(utc.format(Instant.ofEpochMilli(millis)) + " " + data.joinToString(" ") { it?.let { number -> String.format(Locale.US, "%.9f", number) } ?: "NaN" } + "\n")
    count++
   } }

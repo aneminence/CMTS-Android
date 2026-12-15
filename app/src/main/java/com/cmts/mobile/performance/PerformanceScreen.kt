@@ -3,6 +3,10 @@ package com.cmts.mobile.performance
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
@@ -86,11 +90,7 @@ fun PerformancePane(
             detail = detail,
             onDetail = { detail = it },
             onBack = { if (detail != null) detail = null else showHistory = false },
-            onRecompute = { summary ->
-                runCatching {
-                    PerformanceController.recomputeAttempt(filesDir, summary.dir)
-                }.onFailure { error = it.message }
-            },
+            onRecompute = { summary -> PerformanceController.recomputeAttempt(filesDir, summary.dir) },
             modifier = modifier,
         )
         return
@@ -369,7 +369,7 @@ private fun ResultsTable(attempts: List<AttemptSummary>, showTitle: Boolean = tr
                 attempts.forEach { a ->
                     ResultTableRow(
                         time = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(a.modifiedMs)),
-                        segment = formatSegment(a),
+                        segment = listOfNotNull(a.historyNote, formatSegment(a)).joinToString(" · "),
                         distance = formatDistance(a),
                         duration = formatDuration(a),
                         header = false,
@@ -496,7 +496,8 @@ private fun ResultCard(result: PerformanceResult?) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("本组成绩", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                QualityBadge(result.quality)
+                Text("原记录 ${result.quality} · 未复核", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text("阶段 ${result.phase.name}", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -521,7 +522,6 @@ private fun PerformanceHistoryPane(
     onRecompute: (AttemptSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val attempts = remember(revision) { PerformanceController.listAttempts(filesDir) }
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -529,19 +529,57 @@ private fun PerformanceHistoryPane(
         TextButton(onClick = onBack) { Text("← 返回测试") }
         if (detail == null) {
             Text("性能历史", style = MaterialTheme.typography.titleLarge)
-            ResultsTable(attempts = attempts, onOpen = onDetail)
+            var attempts by remember(filesDir, revision) { mutableStateOf<List<AttemptSummary>?>(null) }
+            LaunchedEffect(filesDir, revision) {
+                attempts = withContext(Dispatchers.IO) { PerformanceController.listAttempts(filesDir) }
+            }
+            Text("历史数值仅供参考，未复核。旧版或证据不完整的成绩只读。", style = MaterialTheme.typography.bodySmall)
+            attempts?.let { ResultsTable(attempts = it, onOpen = onDetail) } ?: Text("正在读取历史…")
         } else {
             Text("尝试详情", style = MaterialTheme.typography.titleLarge)
             Text(detail.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatSegment(detail), style = MaterialTheme.typography.titleMedium, color = Champagne)
-            val repo = PerformanceController.ensureRepo(filesDir)
-            val latest = remember(detail.id, revision) { repo.loadLatestResult(detail.dir) }
-            latest?.let { (ver, result) ->
+            var record by remember(detail.id, revision) { mutableStateOf<ScoreHistory?>(null) }
+            LaunchedEffect(detail.id, revision) {
+                record = withContext(Dispatchers.IO) { PerformanceController.ensureRepo(filesDir).history(detail.dir) }
+            }
+            val blocked = record?.blocked
+            if (record == null) Text("正在核对封存输入…")
+            val scope = rememberCoroutineScope()
+            var busy by remember(detail.id) { mutableStateOf(false) }
+            var failure by remember(detail.id) { mutableStateOf<String?>(null) }
+            record?.latest?.let { (ver, result) ->
+                val cfg = result.config
+                Text("${cfg.mode.shortLabel()} ${trimNum(cfg.startSpeedKmh)}→${trimNum(cfg.endSpeedKmh)}",
+                    style = MaterialTheme.typography.titleMedium, color = Champagne)
                 Text("最新 result-v$ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ResultCard(result)
+                if (blocked == null && result.config.mode == PerformanceMode.ACCEL_0_TO_X) {
+                    Text("起步阈值 ${result.config.zero.accelLaunchSpeedKmh} km/h", style = MaterialTheme.typography.bodySmall)
+                }
             }
-            Button(onClick = { onRecompute(detail) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("用原始速度样本重算（新版本）")
+            (blocked ?: failure)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(
+                enabled = !busy && record != null && blocked == null,
+                onClick = {
+                    if (!busy) {
+                        busy = true
+                        failure = null
+                        scope.launch {
+                            try {
+                                runInterruptible(Dispatchers.IO) { onRecompute(detail) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                failure = e.message ?: "重算失败，未发布成绩"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(if (busy) "正在重算…" else "用原始速度样本重算（新版本）")
             }
         }
     }

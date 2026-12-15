@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
   val session = csvSession
   if(uri != null && session != null) job { withContext(Dispatchers.IO) {
    require(File(session,"closed.marker").exists()) { "请先停止并保存记录" }
-   requireNotNull(contentResolver.openOutputStream(uri)).use { out -> File(session,"samples.csv").inputStream().use { it.copyTo(out) } }
+   requireNotNull(contentResolver.openOutputStream(uri)).use { out -> SessionCatalog.copyRawCsv(session, out) }
    "CSV 已导出（完整原始采样）"
   } }
  }
@@ -430,6 +430,7 @@ private fun LandscapePeekChrome(title: String, onStart: () -> Unit, onStop: () -
   val lastGood = remember { mutableStateMapOf<String, String>() }
   fun display(key: String, sample: Sample?, index: Int, scale: Double = 1.0, digits: Int = 1): String {
    val raw = dashboardValue(if (isFresh(sample, now, live)) sample?.values?.getOrNull(index) else null, scale, digits)
+   if (key == "spd") return raw
    if (raw != "—") lastGood[key] = raw
    return lastGood[key] ?: raw
   }
@@ -663,12 +664,13 @@ private fun MainCaptureScreen(
    val summarySamples = frame?.samples ?: Live.samples
    val summaryNow = frame?.nanos ?: summaryHeartbeat.let { SystemClock.elapsedRealtimeNanos() }
    val live = frame != null || Live.running || Live.serviceAlive
-   // Hold last good readout so brief GNSS gaps / map identity swaps do not flash to em-dash.
+   // Hold non-speed readouts so brief GNSS gaps / map identity swaps do not flash to em-dash.
    val lastGood = remember { mutableStateMapOf<String, String>() }
    fun summary(key: String, source: String, index: Int, scale: Double = 1.0, digits: Int = 1): String {
     val sample = summarySamples[source]
     val fresh = isFresh(sample, summaryNow, live)
     val raw = dashboardValue(if (fresh) sample?.values?.getOrNull(index) else null, scale, digits)
+    if (key == "spd") return raw
     if (raw != "—") lastGood[key] = raw
     return lastGood[key] ?: raw
    }
