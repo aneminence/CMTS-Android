@@ -6,6 +6,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.cmts.mobile.CaptureService
+import com.cmts.mobile.GnssValidity
+import com.cmts.mobile.Sample
 import com.cmts.mobile.Live
 import com.cmts.mobile.RecordingCommands
 import com.cmts.mobile.RecordingState
@@ -36,6 +38,9 @@ object RemoteBridge {
     @Volatile private var elapsedAnchorNanos: Long = 0L
     @Volatile private var lastSampleEmitElapsed: Long = 0L
     @Volatile private var lastMeasureNanosEmitted: Long = 0L
+    // Capture-thread identity, not a timestamp: one serial packet may contain
+    // several epochs, and the final IMU can arrive inside the NMEA merge window.
+    private var lastPublishedFix: Sample? = null
     @Volatile private var lastStatusEmitMs: Long = 0L
     @Volatile private var remoteHold: Boolean = false
 
@@ -175,10 +180,46 @@ object RemoteBridge {
         Log.i(TAG, "stream.reset reason=$reason enabled=$mountZeroEnabled")
     }
 
+    /** A validity transition cannot wait for the next IMU: it may never arrive.
+     * Use the event's own clock and no cached sensor values. This one-shot boundary
+     * is not periodic telemetry and bypasses the ordinary sampling rate gate. */
+    internal fun onGnssLoss(now: Long) {
+        val ws = server ?: return
+        if (!started.get() || !ws.hasAuthenticatedSubscriber()) return
+        try {
+            publishCoreSample(ws, emptyMap(), null, null, null, now)
+            lastMeasureNanosEmitted = maxOf(lastMeasureNanosEmitted, now)
+        } catch (e: Exception) {
+            Log.w(TAG, "onGnssLoss: ${e.message}")
+        }
+    }
+
+    /** A GNSS-only host may have no IMU, or the last inertial timestamp may be frozen.
+     * Never re-label a cached IMU observation with this fix's time. */
+    internal fun publishGnssIfIdle(gps: Sample): Long? {
+        val ws = server ?: return null
+        if (!started.get() || !ws.hasAuthenticatedSubscriber()) return null
+        if (gps === lastPublishedFix) return null
+        try {
+            val now = SystemClock.elapsedRealtimeNanos()
+            val hz = RemoteSampleTiming.clampHz(ws.maxSubscriberHz(store?.maxHz ?: RemoteSampleTiming.DEFAULT_MAX_HZ))
+            val remaining = maxOf(100_000_000L, 1_000_000_000L / hz) - (now - lastSampleEmitElapsed)
+            if (remaining > 0) return (remaining + 999_999L) / 1_000_000L
+            publishCoreSample(ws, emptyMap(), gps, null, null, gps.nanos)
+            lastSampleEmitElapsed = now
+            // Preserve the actual observation time even if another channel arrived
+            // during assembly. Do not move the IMU high-water mark backwards.
+            lastMeasureNanosEmitted = maxOf(lastMeasureNanosEmitted, gps.nanos)
+        } catch (e: Exception) {
+            Log.w(TAG, "publishGnssIfIdle: ${e.message}")
+        }
+        return null
+    }
+
     private fun maybePublishSample(ws: RemoteWsServer, samples: Map<String, com.cmts.mobile.Sample>) {
         val defaultHz = store?.maxHz ?: RemoteSampleTiming.DEFAULT_MAX_HZ
         val hz = RemoteSampleTiming.clampHz(ws.maxSubscriberHz(defaultHz))
-        val gps = samples["phone.gps"]
+        val gps = samples["phone.gps"]?.takeUnless { GnssValidity.expired(it, SystemClock.elapsedRealtimeNanos()) }
         val accel = samples["vehicle.accel"] ?: samples["phone.accel"]
         val gyro = samples["vehicle.gyro"] ?: samples["phone.gyro"]
         val measureNanos = RemoteSampleTiming.measureNanos(accel?.nanos, gyro?.nanos, gps?.nanos)
@@ -225,7 +266,10 @@ object RemoteBridge {
             deviceId = idStore.deviceId,
             payload = payload,
         )
-        ws.broadcastSample(msg.toString())
+        val boundary = (gps == null && samples.isEmpty()) ||
+            (lastPublishedFix?.values?.getOrNull(3) != null && gps?.values?.getOrNull(3) == null)
+        ws.broadcastSample(msg.toString(), boundary)
+        lastPublishedFix = gps
     }
 
     private fun elapsedToUnixMs(sampleElapsedNanos: Long): Long {
@@ -243,9 +287,11 @@ object RemoteBridge {
     fun pushDeviceStatus() {
         val idStore = store ?: return
         val ws = server ?: return
-        val snap = if (Live.remoteSamples.isNotEmpty()) Live.remoteSamples else Live.samples
-        val sat = snap["phone.satellites"]
-        val gps = snap["phone.gps"]
+        // An empty capture snapshot is authoritative after loss, not a reason to
+        // consult a possibly older Compose snapshot queued on another thread.
+        val snap = Live.remoteSamples
+        val gps = snap["phone.gps"]?.takeUnless { GnssValidity.expired(it, SystemClock.elapsedRealtimeNanos()) }
+        val sat = snap["phone.satellites"]?.takeIf { gps != null || Live.gnssSource == com.cmts.mobile.GnssSource.PHONE }
         val payload = JSONObject()
             .put("recordState", RecordingStateMachine.snapshot().name)
             .put("batteryPct", JSONObject.NULL)

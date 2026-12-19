@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Minimal RFC6455 WebSocket server for [/cmts/v1].
- * Control frames are queued ahead of sample frames; sample queue drops oldest.
+ * Control frames are queued ahead of sample frames; sample queue drops oldest ordinary data before loss markers.
  */
 class RemoteWsServer(
     private val port: Int,
@@ -83,8 +83,8 @@ class RemoteWsServer(
         clients.filter { it.authenticated }.forEach { it.enqueueControl(text) }
     }
 
-    fun broadcastSample(text: String) {
-        clients.forEach { it.enqueueSample(text) }
+    fun broadcastSample(text: String, boundary: Boolean = false) {
+        clients.forEach { it.enqueueSample(text, boundary) }
     }
 
     fun hasAuthenticatedSubscriber(): Boolean =
@@ -204,10 +204,10 @@ class RemoteWsServer(
             frames.control(bytes)
         }
 
-        fun enqueueSample(text: String) {
+        fun enqueueSample(text: String, boundary: Boolean = false) {
             if (!subscribed || !authenticated) return
             val bytes = buildFrame(0x1, text.toByteArray(StandardCharsets.UTF_8))
-            frames.sample(bytes)
+            frames.sample(bytes, boundary)
         }
 
         fun enqueueRaw(bytes: ByteArray) {

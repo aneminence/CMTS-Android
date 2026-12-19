@@ -86,7 +86,7 @@ object UsbSerialHub {
                 assertDtr,
                 saveDir,
                 stamp,
-                { port, data -> if (startGeneration.get() == gen) dispatchBytes(port, data) },
+                { port, data -> dispatchBytes(gen, port, data) },
                 { counts -> if (startGeneration.get() == gen) dispatchCounts(counts) },
                 { message ->
                     synchronized(lock) {
@@ -119,8 +119,13 @@ object UsbSerialHub {
         openDeviceName = null
     }
 
-    private fun dispatchBytes(port: Int, data: ByteArray) {
-        listeners.forEach { runCatching { it.onBytes(port, data) } }
+    private fun dispatchBytes(generation: Int, port: Int, data: ByteArray) {
+        // Check generation after taking the listener snapshot, so an old reader
+        // cannot race a stop/new acquire and feed bytes into the new listener.
+        listeners.forEach {
+            if (startGeneration.get() != generation) return
+            runCatching { it.onBytes(port, data) }
+        }
     }
 
     private fun dispatchCounts(counts: LongArray) {

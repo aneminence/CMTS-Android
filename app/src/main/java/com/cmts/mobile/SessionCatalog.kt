@@ -73,10 +73,13 @@ internal object SessionCatalog {
             }
             return toRecord(session, meta)
         }
-        val snapshot = computeFromCsv(session, meta)
+        val (snapshot, interrupted) = computeFromCsv(session, meta)
         meta.put("recordingDurationNs", snapshot.recordingDurationNs)
         meta.put("movingDurationNs", snapshot.movingDurationNs)
-        meta.put("distanceMeters", snapshot.distanceMeters)
+        if (interrupted) {
+            meta.put("distanceStatus", "insufficient")
+            meta.put("distanceMeters", snapshot.distanceMeters.takeIf { it > 0 } ?: JSONObject.NULL)
+        } else meta.put("distanceMeters", snapshot.distanceMeters)
         meta.put("tripMetricsVersion", TripMetrics.VERSION)
         meta.put("movingSpeedThresholdKmh", TripMetrics.MOVING_SPEED_THRESHOLD_KMH)
         if (displayNameOrNull(meta.optString("displayName")) == null) {
@@ -88,9 +91,10 @@ internal object SessionCatalog {
 
     fun readRecord(session: File): SessionRecord = toRecord(session, runCatching { readMeta(session) }.getOrNull())
 
-    internal fun computeFromCsv(session: File, meta: JSONObject): TripMetrics.Snapshot {
+    private fun computeFromCsv(session: File, meta: JSONObject): Pair<TripMetrics.Snapshot, Boolean> {
         val fixes = ArrayList<TripMetrics.SpeedFix>()
         val csv = File(session, CSV)
+        var interrupted = false
         var firstUtc: Long? = null
         var lastUtc: Long? = null
         var firstNs: Long? = null
@@ -108,6 +112,10 @@ internal object SessionCatalog {
                         if (firstUtc == null) firstUtc = utc
                         lastUtc = utc
                     }
+                    if (source == GNSS_GAP) {
+                        interrupted = true
+                        fixes += TripMetrics.SpeedFix(nanos, null)
+                    }
                     if (source != "phone.gps") return@forEach
                     val speed = c.getOrNull(9)?.toDoubleOrNull()?.takeIf { it.isFinite() }
                     fixes += TripMetrics.SpeedFix(nanos, speed)
@@ -115,7 +123,7 @@ internal object SessionCatalog {
             }
         }
         val recordingNs = recordingDurationNs(session, meta, firstUtc, lastUtc, firstNs, lastNs)
-        return TripMetrics.integrate(fixes, recordingNs)
+        return TripMetrics.integrate(fixes, recordingNs) to interrupted
     }
 
     private fun recordingDurationNs(

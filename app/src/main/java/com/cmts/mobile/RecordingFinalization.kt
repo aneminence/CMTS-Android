@@ -160,6 +160,7 @@ internal object RecordingFinalization {
             "phone.attitude", "estimate.quaternion", "estimate.initial" -> values.size == 4
             "estimate.status" -> values.size == 1 || values.size == 4
             "phone.rotation_vector" -> values.size in 3..5
+            GNSS_GAP -> values.size == 1 && values[0].isEmpty() && fields[4].isEmpty()
             "phone.gps" -> values.size in 8..9
             else -> false
         }
