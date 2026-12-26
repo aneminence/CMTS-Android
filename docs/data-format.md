@@ -1,5 +1,11 @@
 # 数据格式 v1
 
+## 外接缺测事件（管理 #118，候选）
+
+- CSV 新增独立事件源 `gnss.gap`，保留原表头。样本时间为断点的单调时刻，`utc_ms` 和唯一的 v1 留空；quality 用来源和原因表示，例如 `um982_usb;timeout`、`um982_usb;disconnect`、`um982_usb;no_fix`、`um982_usb;pause`。它不是 `phone.gps`，不代表速度为零。缺口后第一有效定位只建立新起点，第二点起才能积分。
+- 单独的性能测试速度文件保存一行 invalid 且无速度、无 UTC、`rawReference=gnss.gap` 的事件。perf-engine-1.2.0 遇此事件重置待发连续性，运行中或等待确认终点时以 SAMPLE_GAP 判无效；同一规则用于封存回放。普通录制的暂停事件只约束该文件重算。
+- 遇到上述断点、无 UTC 或缺速度的定位时，Android 导出 VBO 追加已有 Win 通道 `CMTS_remote_distance`（1=同段，2=新段首个可导出且有速度的定位，3=速度缺测）。Win 按相邻有效速度梯形积分、断点不积分，而非位置差补算。无 UTC 不生成新时标，断点自身不生成 VBO 行；故只在文件末尾发生的断开须查 CSV。连续且 UTC 和速度齐全的导出不追加该列。
+
 2026-11-04 扩展：`phone.rotation_vector` 保存 Android TYPE_ROTATION_VECTOR 原始值
 （四元数向量 x/y/z、标量 w、方位误差 rad；按硬件实际提供列数保存）。
 `phone.attitude` 保存从旋转矩阵派生的俯仰 X、横滚 Y、方位 −Z、方位估计误差，单位均为度。

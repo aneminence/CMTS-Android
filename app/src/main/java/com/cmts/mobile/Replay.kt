@@ -16,7 +16,7 @@ internal data class ReplayData(val session: File, val frames: List<ReplayFrame>,
 /** Sources loaded into replay frames (rotation vector is needed for gravity-removed linear accel). */
 internal val REPLAY_SOURCES = setOf(
  "estimate.attitude", "estimate.status", "estimate.quaternion", "estimate.initial", "estimate.bias",
- "phone.pressure","phone.satellites","phone.gps","phone.rotation_vector",
+ GNSS_GAP,"phone.pressure","phone.satellites","phone.gps","phone.rotation_vector",
  "vehicle.accel","vehicle.gyro","vehicle.attitude",
 )
 
@@ -90,7 +90,16 @@ internal object Replay {
    if(percent != lastPercent) { progress(percent); lastPercent=percent }
    val source = row.source
    val t = row.nanos
-   rawLatest[source]=line; changed.add(source); lastTime=t
+   lastTime = t
+   if (source == GNSS_GAP) {
+    for (key in listOf("phone.gps", "phone.satellites")) {
+     latest.remove(key)
+     rawLatest.remove(key)
+     changed.remove(key)
+    }
+   } else {
+    rawLatest[source]=line; changed.add(source)
+   }
    if(source == "phone.gps") {
     val sample = parse(line)
     latest[source] = sample
@@ -99,7 +108,7 @@ internal object Replay {
     val lat=sample.values.getOrNull(0); val lon=sample.values.getOrNull(1)
     if(lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) track.add(TrackPoint(lat,lon,t))
    }
-   if(last < 0 || source == "phone.gps" || t-last >= 50_000_000L) {
+   if(last < 0 || source == GNSS_GAP || source == "phone.gps" || t-last >= 50_000_000L) {
     require(frames.size < 288000) { "记录过长，当前回放最多约两小时，请分段" }
     updateChangedSamples()
     frames.add(ReplayFrame(t,latest.toMap(),mountZero)); last=t

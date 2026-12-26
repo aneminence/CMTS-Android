@@ -353,7 +353,7 @@ class PerformanceRepository(private val root: File) {
                     accelLaunchSpeedKmh = when {
                         schema == 2 || zero.has("accelLaunchSpeedKmh") -> zero.getDouble("accelLaunchSpeedKmh")
                         version == "perf-engine-1.0.0" -> zero.getDouble("launchSpeedKmh")
-                        version == "perf-engine-1.1.0" && legacyDefinition != null ->
+                        version in setOf("perf-engine-1.1.0", "perf-engine-1.2.0") && legacyDefinition != null ->
                             Regex("""(?:^|, )accelLaunch=([^ ]+) km/h(?:,|$)""")
                                 .find(legacyDefinition)?.groupValues?.get(1)?.toDoubleOrNull()
                                 ?: ZeroSpeedConfig().accelLaunchSpeedKmh

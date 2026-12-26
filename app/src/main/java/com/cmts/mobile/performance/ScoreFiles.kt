@@ -1,5 +1,6 @@
 package com.cmts.mobile.performance
 
+import com.cmts.mobile.GNSS_GAP
 import com.cmts.mobile.RecordingFinalization
 import com.cmts.mobile.SessionCsvWriter
 import com.cmts.mobile.isSimulatedGnss
@@ -102,13 +103,18 @@ internal fun readSessionScoreInput(session: File): ScoreInput<List<SpeedSample>>
             val utc = if (c[4].isEmpty()) null else c[4].toLongOrNull() ?: invalid()
             if (sequence < 0 || time < 0 || received < 0) invalid()
             if (!RecordingFinalization.completeSampleValues(c)) invalid()
+            if (c[1] == GNSS_GAP) {
+                samples += SpeedSample("phone.gps", "gnss", sequence, "session:${session.name}", time,
+                    received, valid = false, rawReference = GNSS_GAP)
+                return@forEachIndexed
+            }
             if (c[1] != "phone.gps") return@forEachIndexed
             val speed = c[9].toDoubleOrNull()
             samples += SpeedSample("phone.gps", "gnss", sequence, "session:${session.name}", time,
                 received, utc, speed, c[13].toDoubleOrNull(),
                 valid = speed != null && !c[5].missingNmeaQuality(), mock = c[5].isSimulatedGnss())
         }
-        require(samples.isNotEmpty()) { "会话缺少原始 GNSS 速度流" }
+        require(samples.any { it.rawReference != GNSS_GAP }) { "会话缺少原始 GNSS 速度流" }
         samples
     }
 }

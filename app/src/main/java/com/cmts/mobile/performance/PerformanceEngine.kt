@@ -1,5 +1,7 @@
 package com.cmts.mobile.performance
 
+import com.cmts.mobile.GNSS_GAP
+
 /**
  * Pure Kotlin performance timing engine shared by realtime capture and offline recompute.
  * No Android / Compose / Location dependencies.
@@ -158,6 +160,22 @@ class PerformanceEngine {
         if (phase !in ACTIVE) return
         if (armedAtNanos == null) armedAtNanos = sample.sampleTimeNanos
 
+        // Unlike an isolated rejected observation, an explicit loss event breaks
+        // continuity even if the receiver recovers inside maxSampleGapNs.
+        if (!sample.valid && sample.rawReference == GNSS_GAP) {
+            rejectedInAttempt++
+            resetBand()
+            lastAccepted = null
+            lastAcceptedSpeed = null
+            if (phase == PerformancePhase.Running || phase == PerformancePhase.FinishCandidate) {
+                fail(QualityReason.SAMPLE_GAP)
+            } else {
+                startCrossing = null
+                phase = PerformancePhase.Armed
+                softWarn(QualityReason.SAMPLE_GAP)
+            }
+            return
+        }
         val reject = classifyReject(cfg, sample)
         if (reject != null) {
             rejectedInAttempt++

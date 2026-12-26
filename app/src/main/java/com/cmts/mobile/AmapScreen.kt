@@ -28,7 +28,7 @@ import com.amap.api.maps.*
 import com.amap.api.maps.model.*
 
 @Composable
-fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false) {
+fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false, hasReplayFix: Boolean = true) {
  val context = LocalContext.current
  val prefs = remember { context.getSharedPreferences("map", 0) }
  var rgb by remember { mutableStateOf(prefs.getString("trackRgb", "D4AF37") ?: "D4AF37") }
@@ -46,6 +46,22 @@ fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = nu
  var prompt by remember { mutableStateOf(false) }
  Box(modifier) {
   if(amap && consent) AmapTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, trackColor) else GoogleTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, androidx.compose.ui.graphics.Color(trackColor))
+  // The historical trace stays visible, but its endpoint is not a live reading.
+  val lost = if (offlineTrack != null) !hasReplayFix && offlineTrack.isNotEmpty()
+      else Live.samples["phone.gps"] == null && Live.track.isNotEmpty()
+  if (lost) {
+   val last = (offlineTrack ?: Live.track).lastOrNull()
+   if (last != null) {
+    var now by remember(last) { mutableLongStateOf(android.os.SystemClock.elapsedRealtimeNanos()) }
+    if (offlineTrack == null) LaunchedEffect(last) {
+     while (true) { kotlinx.coroutines.delay(1000); now = android.os.SystemClock.elapsedRealtimeNanos() }
+    }
+    val label = if (offlineTrack == null) "定位已失效 · 末点距今 ${((now - last.nanos) / 1_000_000_000L).coerceAtLeast(0L)} 秒"
+        else "此处定位缺测 · 仅显示历史轨迹"
+    Text(label, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+        .background(Color(0xDD15171C)).padding(8.dp), color = Color.White)
+   }
+  }
   val mapBtnAlign = if (controlsOnStart) Alignment.TopStart else Alignment.TopEnd
   MapControl(onClick = { editing = true }, modifier = Modifier.align(mapBtnAlign).statusBarsPadding().padding(top = 64.dp, start = 12.dp, end = 12.dp)) { Text("轨迹色") }
   val mapBtnPad = if (controlsOnStart) Modifier.padding(top = 116.dp, start = 12.dp) else Modifier.padding(top = 116.dp, end = 12.dp)
