@@ -20,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -28,7 +30,8 @@ import com.amap.api.maps.*
 import com.amap.api.maps.model.*
 
 @Composable
-fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false) {
+fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false,
+             onOpenFiles: (() -> Unit)? = null, cover: MapCover = MapCover()) {
  val context = LocalContext.current
  val prefs = remember { context.getSharedPreferences("map", 0) }
  var rgb by remember { mutableStateOf(prefs.getString("trackRgb", "D4AF37") ?: "D4AF37") }
@@ -45,13 +48,24 @@ fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = nu
  var consent by remember { mutableStateOf(prefs.getBoolean("amapConsent", false)) }
  var prompt by remember { mutableStateOf(false) }
  Box(modifier) {
-  if(amap && consent) AmapTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, trackColor) else GoogleTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, androidx.compose.ui.graphics.Color(trackColor))
-  val mapBtnAlign = if (controlsOnStart) Alignment.TopStart else Alignment.TopEnd
-  MapControl(onClick = { editing = true }, modifier = Modifier.align(mapBtnAlign).statusBarsPadding().padding(top = 64.dp, start = 12.dp, end = 12.dp)) { Text("轨迹色") }
-  val mapBtnPad = if (controlsOnStart) Modifier.padding(top = 116.dp, start = 12.dp) else Modifier.padding(top = 116.dp, end = 12.dp)
-  MapControl(onClick = {
-   if(!amap && !consent) prompt = true else { amap = !amap; prefs.edit().putBoolean("amap", amap).apply() }
-  }, modifier = Modifier.align(mapBtnAlign).statusBarsPadding().then(mapBtnPad)) { Text(if(amap) "卫星" else "高德") }
+  if (amap && consent) AmapTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, trackColor, cover)
+  else GoogleTrackMap(Modifier.fillMaxSize(), offlineTrack, controlsOnStart, Color(trackColor), cover)
+  BoxWithConstraints(Modifier.fillMaxSize().visibleMap(cover)) {
+   if (maxHeight >= 56.dp && maxWidth >= 100.dp) {
+    val align = if (controlsOnStart) Alignment.TopStart else Alignment.TopEnd
+    Surface(Modifier.align(align).padding(10.dp), color = OverlayFill, shape = GlassShape, border = GlassRim) {
+     val tools: @Composable () -> Unit = {
+      if (onOpenFiles != null) MapKey("记录与文件", Glyph.Folder, onClick = onOpenFiles)
+      MapKey("轨迹色", Glyph.Route, Color(trackColor)) { editing = true }
+      MapKey(if (amap) "卫星" else "高德", Glyph.Layers, if (amap) CmtsColors.Gold else Color.White) {
+       if (!amap && !consent) prompt = true
+       else { amap = !amap; prefs.edit().putBoolean("amap", amap).apply() }
+      }
+     }
+     if (maxWidth < 164.dp && onOpenFiles != null) Column { tools() } else Row { tools() }
+    }
+   }
+  }
  }
  if(prompt) AlertDialog(onDismissRequest = { prompt = false }, title = { Text("使用高德地图") },
   text = { Column {
@@ -62,13 +76,14 @@ fun TrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = nu
 }
 
 @Composable
-private fun AmapTrackMap(modifier: Modifier, offlineTrack: List<TrackPoint>?, controlsOnStart: Boolean, trackColor: Int) {
+private fun AmapTrackMap(modifier: Modifier, offlineTrack: List<TrackPoint>?, controlsOnStart: Boolean, trackColor: Int, cover: MapCover) {
  val context = LocalContext.current
  val owner = LocalLifecycleOwner.current
  val view = remember {
   MapsInitializer.updatePrivacyShow(context, true, true)
   MapsInitializer.updatePrivacyAgree(context, true)
-  MapView(context).apply { onCreate(null) }
+  // A SurfaceView bypasses the Compose layer that samples the map below the sheet.
+  TextureMapView(context).apply { onCreate(null) }
  }
  var follow by remember { mutableStateOf(true) }
  var positioned by remember { mutableStateOf(false) }
@@ -81,6 +96,7 @@ private fun AmapTrackMap(modifier: Modifier, offlineTrack: List<TrackPoint>?, co
   } }
   owner.lifecycle.addObserver(observer)
   if(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
+  view.map.uiSettings.isZoomControlsEnabled = false
   view.map.setOnMapTouchListener { follow = false }
   onDispose { owner.lifecycle.removeObserver(observer); view.onPause(); view.onDestroy() }
  }
@@ -103,6 +119,16 @@ private fun AmapTrackMap(modifier: Modifier, offlineTrack: List<TrackPoint>?, co
   }
  }
  LaunchedEffect(trackColor, track) { (overlays[0] as? Polyline)?.color = trackColor }
+ var size by remember { mutableStateOf(IntSize.Zero) }
+ LaunchedEffect(view, size, cover) {
+  if (!cover.usable(size.width, size.height)) return@LaunchedEffect
+  // Only change the projection anchor. Never reset the user's zoom while dragging a sheet.
+  view.map.setPointToCenter(cover.centerX(size.width).toInt(), cover.centerY(size.height).toInt())
+  view.map.uiSettings.apply {
+   setLogoLeftMargin(cover.left + if (controlsOnStart) (64 * context.resources.displayMetrics.density).toInt() else 8)
+   setLogoBottomMargin(cover.bottom + 8)
+  }
+ }
  LaunchedEffect(points.lastOrNull(), follow) {
   if (follow) points.lastOrNull()?.let {
    if (!positioned) {
@@ -114,21 +140,12 @@ private fun AmapTrackMap(modifier: Modifier, offlineTrack: List<TrackPoint>?, co
   }
  }
  Box(modifier) {
-  AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-  MapControl(onClick = { follow = !follow }, modifier = Modifier.align(if(controlsOnStart) Alignment.TopStart else Alignment.TopEnd).statusBarsPadding().padding(top = 168.dp, start = 12.dp, end = 12.dp)) { Text(if(follow) "已锁定" else "锁定定位") }
+  AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().blurCoveredMap(cover).onSizeChanged { size = it })
+  MapNavigation(controlsOnStart, cover, follow, { follow = !follow },
+   { view.map.moveCamera(CameraUpdateFactory.zoomIn()) },
+   { view.map.moveCamera(CameraUpdateFactory.zoomOut()) })
  }
 }
-
-
-@Composable
-internal fun MapControl(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
- FilledTonalButton(onClick = onClick, enabled = enabled, modifier = modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-  shape = MaterialTheme.shapes.medium,
-  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-  colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface), content = content)
-}
-
-
 
 private val trackSwatches = listOf(
  "香槟金" to 0xD4AF37, "橙色" to 0xFF922B, "红色" to 0xF44336, "粉色" to 0xFF77AA,

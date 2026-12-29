@@ -10,7 +10,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false, prominent: Boolean = false) {
+fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     val source = Live.gnssSource
     val status = Live.gnssStatus
     val hasA576Uart = remember { A576UartReader.isAvailable() }
@@ -21,16 +21,35 @@ fun GnssSourceSwitch(onSelect: (GnssSource) -> Unit, modifier: Modifier = Modifi
         Box {
             Surface(
                 onClick = { expanded = true },
-                modifier = Modifier.fillMaxWidth().heightIn(min = if (prominent) 80.dp else if (compact) 52.dp else 48.dp)
-                    .semantics { contentDescription = "选择定位源${if (status.isNotBlank()) "，$status" else ""}" },
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+                    .semantics { contentDescription = "选择定位源，${source.label}，$status" },
+                shape = GlassShape, border = GlassRim,
+                color = MeterFill,
             ) {
-                BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = if (prominent) 80.dp else if (compact) 52.dp else 48.dp), contentAlignment = Alignment.Center) {
-                    val labelStyle = if (maxWidth < 144.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text(source.label, style = labelStyle, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                        Text(if (error) "异常 ▾" else "切换 ▾", style = MaterialTheme.typography.labelSmall, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                // Keep the rate truthful even when sample notifications stop.
+                var tick by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(source) {
+                    while (true) { tick = android.os.SystemClock.elapsedRealtimeNanos(); kotlinx.coroutines.delay(1000) }
+                }
+                val gps = Live.samples["phone.gps"]
+                val fresh = isFresh(gps, maxOf(tick, android.os.SystemClock.elapsedRealtimeNanos()), Live.running || Live.serviceAlive)
+                val hz = if (fresh) Live.rates["phone.gps"] else null
+                val sub = when {
+                    error -> "异常"
+                    hz != null && hz.isFinite() && hz > 0 -> dashboardValue(hz).removeSuffix(".0") + " Hz"
+                    fresh -> "更新中"
+                    else -> "等待定位"
+                }
+                val tint = when { error -> MaterialTheme.colorScheme.error; fresh -> CmtsColors.Success; else -> MaterialTheme.colorScheme.onSurfaceVariant }
+                Column(Modifier.padding(horizontal = 5.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(if (source == GnssSource.A576_UART) "A576 UART2" else source.label,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        CmtsIcon(Glyph.Down, 13.dp, CmtsColors.Gold)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(sub, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+                        if (fresh && !error) CmtsIcon(Glyph.Signal, 14.dp, tint)
                     }
                 }
             }

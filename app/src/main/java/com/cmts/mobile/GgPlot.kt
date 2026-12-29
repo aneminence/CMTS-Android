@@ -27,23 +27,26 @@ internal fun GgCard(frame: ReplayFrame?, history: ReplayData?, modifier: Modifie
  val trail = rememberGgTrail(frame, history)
  val latest = trail.lastOrNull()
  val reading = if (latest == null) "—" else "纵 ${"%+.2f".format(latest.longG)} g  侧 ${"%+.2f".format(latest.latG)} g"
- Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+ Card(modifier, shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
   Column(Modifier.fillMaxSize().padding(if (compact) 4.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
    if (compact) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-     Text("GG 图", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-     Text(reading, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), maxLines = 1)
-    }
+    Text("GG 图 · g", Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.labelMedium)
    } else {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-     Column(Modifier.weight(1f)) {
-      Text("GG 图", style = MaterialTheme.typography.titleSmall)
-      Text("线加速度 · 已去重力 · 拖影 5 s · ±1 g · 上加速 · 右右侧向", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-     }
-     Text(reading, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+     Text("GG 图", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+     Text("去重力 · 拖影 5 s · ±1 g", style = MaterialTheme.typography.labelSmall)
     }
    }
    GgDiagram(trail, Modifier.weight(1f).fillMaxWidth())
+   if (compact) {
+    val longitudinal = latest?.longG?.let { "%+.2f".format(it) } ?: "—"
+    val lateral = latest?.latG?.let { "%+.2f".format(it) } ?: "—"
+    Text("纵  $longitudinal\n侧  $lateral", Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp),
+        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+   } else {
+    Text(reading, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+    Text("上为加速 · 右为向右的侧向加速度", Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.labelSmall)
+   }
   }
  }
 }

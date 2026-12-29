@@ -45,7 +45,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
@@ -327,8 +327,9 @@ class MainActivity : ComponentActivity() {
   RemoteBridge.start(this)
   setContent {
    CmtsTheme {
-    Surface(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
-     .safeDrawingPadding().clipToBounds()) {
+    val backdrop = if (filesVisible) Modifier.cmtsBackdrop() else Modifier.background(MaterialTheme.colorScheme.background)
+    Box(Modifier.fillMaxSize().then(backdrop).safeDrawingPadding().clipToBounds()) {
+     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
      if(filesVisible) {
       RecordsScreen(filesDir, busy, fileStatus, importedVbo, importedKml,
        onBack = { filesVisible = false }, onOpen = { openRecordingFile.launch(arrayOf("*/*", "application/vnd.google-earth.kml+xml", "application/xml", "text/xml", "application/octet-stream")) },
@@ -355,7 +356,7 @@ class MainActivity : ComponentActivity() {
        onPlaying = { playing = it },
        onExitReplay = { playing = false; replay = null },
        onToggleRecording = { toggleRecording() },
-       onStopRecording = { RecordingCommands.stop(this) },
+       onStopRecording = { RecordingCommands.stop(this@MainActivity) },
        onOpenFiles = { filesVisible = true },
        onUsbDebug = { startActivity(Intent(this@MainActivity, UsbDebugActivity::class.java)) },
        onSelectGnssSource = { selectGnssSource(it) },
@@ -367,6 +368,7 @@ class MainActivity : ComponentActivity() {
        onReleasePerformanceCaptureIfIdle = { releasePerformanceCaptureIfIdle() },
        onAutoArmPerformance = { autoArmPerformance() },
       )
+     }
      }
     }
    }
@@ -384,19 +386,27 @@ private fun PageDots(pagerState: PagerState, modifier: Modifier = Modifier, vert
    Surface(
     selected = selected,
     onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
-    shape = RoundedCornerShape(14.dp),
-    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+    shape = GlassShape,
+    color = if (selected) CmtsColors.Gold.copy(alpha = .12f) else Color.Transparent,
     contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
     modifier = itemModifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
      .semantics { contentDescription = "${label}页"; stateDescription = if (selected) "当前页" else "未选中" },
    ) {
-    Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-     Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-    }
+     Box(contentAlignment = Alignment.Center) {
+      if (vertical) Column(Modifier.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+       CmtsIcon(pageIcons[index])
+       Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+      } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+       CmtsIcon(pageIcons[index])
+       Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+      }
+      if (selected) Box((if (vertical) Modifier.align(Alignment.CenterStart).size(3.dp, 21.dp)
+          else Modifier.align(Alignment.BottomCenter).size(22.dp, 3.dp)).background(CmtsColors.Gold, CircleShape))
+     }
    }
  }
  if (vertical) Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-  repeat(pagerState.pageCount) { index -> item(index, Modifier) }
+   repeat(pagerState.pageCount) { index -> item(index, Modifier.width(56.dp)) }
  }
  else Row(modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
   repeat(pagerState.pageCount) { index -> item(index, Modifier.weight(1f)) }
@@ -406,16 +416,16 @@ private fun PageDots(pagerState: PagerState, modifier: Modifier = Modifier, vert
 private enum class SidePanelAnchor { Hidden, Peek, Half, Full }
 
 @Composable
-private fun LandscapePeekChrome(title: String, onStart: () -> Unit, onStop: () -> Unit, pullHint: String, frame: ReplayFrame? = null, onSelectGnssSource: (GnssSource) -> Unit = {}) {
+private fun LandscapePeekChrome(title: String, onStart: () -> Unit, onStop: () -> Unit, pullHint: String,
+    frame: ReplayFrame?, onSelectGnssSource: (GnssSource) -> Unit, expand: () -> Unit,
+    playback: @Composable () -> Unit) {
  Column(
-  Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
-  verticalArrangement = Arrangement.spacedBy(8.dp)
+  Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp),
+  verticalArrangement = Arrangement.spacedBy(5.dp)
  ) {
-  Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-  RecordingButton(onClick = onStart, modifier = Modifier.fillMaxWidth(), compact = true)
-  if (frame == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-   StopRecordingButton(onStop, Modifier.weight(1f))
-   GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.weight(1f), compact = true)
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+   Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+   TextButton(onClick = expand, contentPadding = PaddingValues(3.dp)) { Text("展开") }
   }
   // Same now-source as the expanded Dashboard: read the clock on every recomposition (driven by
   // Live.samples, ~10 Hz UI post) so fresh samples are never older-than-now rejected. The 1 s
@@ -434,89 +444,50 @@ private fun LandscapePeekChrome(title: String, onStart: () -> Unit, onStop: () -
    if (raw != "—") lastGood[key] = raw
    return lastGood[key] ?: raw
   }
-  Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-   PeekGauge("速度", display("spd", gps,3,3.6), "km/h", Modifier.fillMaxWidth().weight(1f))
-   PeekGauge("高度", display("alt", gps,2), "m", Modifier.fillMaxWidth().weight(1f))
-   PeekGauge("气压", display("prs", samples["phone.pressure"],0), "mbar", Modifier.fillMaxWidth().weight(1f))
-   PeekGauge("可见/定位", "${display("sv", sat,0,digits=0)}/${display("su", sat,1,digits=0)}", "颗", Modifier.fillMaxWidth().weight(1f))
+  Column(Modifier.fillMaxWidth().weight(1f).meterGlass().verticalScroll(rememberScrollState()).padding(10.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)) {
+   ReadoutSpeed(display("spd", gps, 3, 3.6), Modifier.fillMaxWidth(), small = true)
+   HorizontalDivider(color = RowRule)
+   MeterPair("高度", display("alt", gps, 2), "m")
+   MeterPair("气压", display("prs", samples["phone.pressure"], 0), "mbar")
+   MeterPair("可见/定位", "${display("sv", sat, 0, digits = 0)}/${display("su", sat, 1, digits = 0)}", "颗")
   }
-  Text(pullHint, color = Color(0xFFD4AF37), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+  if (frame == null) {
+   RecordingButton(onClick = onStart, modifier = Modifier.fillMaxWidth())
+   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    StopRecordingButton(onStop, Modifier.weight(1f))
+    GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.weight(1f), compact = true)
+   }
+  } else playback()
+  Text(pullHint, color = CmtsColors.Gold, style = MaterialTheme.typography.labelSmall, maxLines = 1)
   Text(if(frame != null) "历史回放" else Live.status, style = MaterialTheme.typography.labelSmall, maxLines = 1)
  }
 }
 
-
 @Composable
-private fun PeekGauge(title: String, value: String, unit: String, modifier: Modifier) {
- Card(modifier, shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-  @Composable fun Number(numberModifier: Modifier) {
-   BoxWithConstraints(numberModifier, contentAlignment = Alignment.CenterEnd) {
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold, lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified)
-    val template = when (title) {
-     "速度" -> "-188.8"
-     "高度" -> "-8888.8"
-     "气压" -> "1888.8"
-     "可见/定位" -> "88/88"
-     else -> value
-    }
-    val numberSize = remember(template, value, constraints, style, measurer) {
-     var size = 28
-     while (size > 1) {
-      val sample = measurer.measure(template, style.copy(fontSize = size.sp), softWrap = false).size
-      val actual = measurer.measure(value, style.copy(fontSize = size.sp), softWrap = false).size
-      if (maxOf(sample.width, actual.width) <= constraints.maxWidth && maxOf(sample.height, actual.height) <= constraints.maxHeight) break
-      size--
-     }
-     size.sp
-    }
-    Text(value, style = style.copy(fontSize = numberSize), maxLines = 1, textAlign = TextAlign.End, softWrap = false)
-   }
-  }
-  BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 5.dp)) {
-   if (maxWidth >= 120.dp) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-     Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
-      Text(title, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-      Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-     }
-     Number(Modifier.weight(1f).fillMaxHeight())
-    }
-   } else {
-    Column(Modifier.fillMaxSize()) {
-     Text(title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-     Number(Modifier.fillMaxWidth().weight(1f))
-     Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-    }
-   }
-  }
- }
-}
-
-@Composable
-private fun RecordingButton(onClick: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false, prominent: Boolean = false) {
+private fun RecordingButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+ val active = Live.running && !Live.recordingPaused
+ val tint = if (active) CmtsColors.Success else CmtsColors.Gold
  Button(
-  onClick = onClick,
-  modifier = modifier.heightIn(min = if (prominent) 80.dp else if (compact) 52.dp else 48.dp),
-  shape = MaterialTheme.shapes.medium,
-  colors = if (Live.running && !Live.recordingPaused) ButtonDefaults.buttonColors(
-   containerColor = Color(0xFF2E7D32), contentColor = Color.White,
-  ) else ButtonDefaults.buttonColors(),
-  contentPadding = PaddingValues(horizontal = 8.dp),
+  onClick = onClick, modifier = modifier.height(54.dp), shape = GlassShape,
+  border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = .52f)),
+  colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0x9D104D35) else Color(0x9C533E17), contentColor = tint),
+  contentPadding = PaddingValues(horizontal = 4.dp),
  ) {
-  Text(if (Live.running) { if (Live.recordingPaused) "继续记录" else "暂停记录" } else "开始记录", maxLines = 1,
-   style = if (prominent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
-
+  CmtsIcon(if (active) Glyph.Pause else Glyph.Play, 17.dp)
+  Spacer(Modifier.width(5.dp))
+  Text(if (active) "暂停记录" else if (Live.running) "继续记录" else "开始记录", maxLines = 1,
+    style = MaterialTheme.typography.titleSmall)
  }
 }
 
 @Composable
-private fun StopRecordingButton(onClick: () -> Unit, modifier: Modifier = Modifier, prominent: Boolean = false) {
+private fun StopRecordingButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
  val enabled = Live.running
  val stop by rememberUpdatedState(onClick)
  var progress by remember { mutableFloatStateOf(0f) }
  Surface(
-  modifier = modifier.height(if (prominent) 80.dp else 52.dp)
+  modifier = modifier.height(54.dp)
    .semantics { contentDescription = "长按2秒停止记录"; stateDescription = if (enabled) "按住直到圆圈填满，松开取消" else "未录制" }
    .pointerInput(enabled) {
     if (enabled) detectTapGestures(onPress = {
@@ -535,9 +506,10 @@ private fun StopRecordingButton(onClick: () -> Unit, modifier: Modifier = Modifi
      }
     })
    },
-  shape = MaterialTheme.shapes.medium,
-  color = if (enabled) Color(0xFFC62828) else Color(0xFF742727),
-  contentColor = if (enabled) Color.White else Color(0xFFDCBABA),
+  shape = GlassShape,
+  border = androidx.compose.foundation.BorderStroke(1.dp, if (enabled) Color(0xA0FC8D82) else RowRule),
+  color = if (enabled) Color(0xA776221C) else Color(0x602F1818),
+  contentColor = if (enabled) Color(0xFFFFC0B6) else Color(0xFFB89F9F),
  ) {
   Box(contentAlignment = Alignment.Center) {
    if (progress > 0f) Canvas(Modifier.matchParentSize()) {
@@ -549,9 +521,12 @@ private fun StopRecordingButton(onClick: () -> Unit, modifier: Modifier = Modifi
      size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
     )
    }
-   Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    Text("停止", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-    Text("长按2秒", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    CmtsIcon(Glyph.Stop, 15.dp)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+     Text("停止", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+     Text("长按2秒", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
    }
   }
  }
@@ -646,18 +621,19 @@ private fun MainCaptureScreen(
  }
  val title = when {
   history != null -> "历史回放 · ${elapsedLabel(history.frames.first().nanos, frame!!.nanos)}"
-  Live.running -> "记录中 · ${elapsedLabel(Live.startedNanos, now)}"
+  Live.running -> (if (Live.recordingPaused) "已暂停" else "记录中") + " · " + elapsedLabel(Live.startedNanos, now)
   else -> "准备记录"
  }
- val portraitPeekHeight = if (history == null) 304.dp else 336.dp
+ val portraitPeekHeight = if (history == null) 328.dp else 366.dp
+ val pageName = listOf(if (history == null) "实时仪表" else "历史仪表", "性能测试", "车辆姿态", "回放曲线")[panelPager.currentPage]
  @Composable
- fun PortraitPanelBody(fullscreenAction: () -> Unit, expandLabel: String, onToggleExpand: () -> Unit, sheetExpanded: Boolean) {
+ fun PortraitPanelBody(fullscreenAction: () -> Unit, onToggleExpand: () -> Unit, sheetExpanded: Boolean) {
   // The pager remains available in both peek and expanded states; only its content changes.
 
 
   val dashScroll = rememberScrollState()
   @Composable
-  fun SummaryGauges(includeMotion: Boolean = true) {
+  fun SummaryGauges() {
    // Same now-source as the expanded Dashboard (live clock per recomposition, 1 s heartbeat).
    var summaryHeartbeat by remember { mutableIntStateOf(0) }
    LaunchedEffect(Unit) { while(true) { delay(1000); summaryHeartbeat++ } }
@@ -674,13 +650,15 @@ private fun MainCaptureScreen(
     if (raw != "—") lastGood[key] = raw
     return lastGood[key] ?: raw
    }
-   Row(Modifier.fillMaxWidth().height(76.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (includeMotion) {
-     PeekGauge("速度", summary("spd", "phone.gps",3,3.6), "km/h", Modifier.weight(1f).fillMaxHeight())
-     PeekGauge("高度", summary("alt", "phone.gps",2), "m", Modifier.weight(1f).fillMaxHeight())
+   Row(Modifier.fillMaxWidth().height(118.dp).meterGlass().padding(horizontal = 12.dp, vertical = 9.dp),
+    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    ReadoutSpeed(summary("spd", "phone.gps", 3, 3.6), Modifier.weight(1.15f))
+    VerticalDivider(Modifier.height(81.dp), color = RowRule)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+     MeterPair("高度", summary("alt", "phone.gps", 2), "m")
+     MeterPair("气压", summary("prs", "phone.pressure", 0), "mbar")
+     MeterPair("可见/定位", "${summary("sv", "phone.satellites", 0, digits = 0)}/${summary("su", "phone.satellites", 1, digits = 0)}", "")
     }
-    PeekGauge("气压", summary("prs", "phone.pressure",0), "mbar", Modifier.weight(1f).fillMaxHeight())
-    PeekGauge("可见/定位", "${summary("sv", "phone.satellites",0,digits=0)}/${summary("su", "phone.satellites",1,digits=0)}", "颗", Modifier.weight(1f).fillMaxHeight())
    }
   }
 
@@ -704,28 +682,21 @@ private fun MainCaptureScreen(
     }
     ReplaySeekBar(history, replayIndex, { onPlaying(false) }, onReplayIndex)
    }
-   if (history == null) {
-    if (!includeFullDash) {
-     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      RecordingButton(onClick = onToggleRecording, modifier = Modifier.weight(1f), compact = true, prominent = true)
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-       StopRecordingButton(onStopRecording, Modifier.weight(1f), prominent = true)
-       GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.weight(1f), compact = true, prominent = true)
-      }
-     }
-    } else {
-     RecordingButton(onClick = onToggleRecording, modifier = Modifier.fillMaxWidth())
-     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      StopRecordingButton(onStopRecording, Modifier.weight(1f))
-      GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.weight(1f), compact = true)
-     }
+   val actions: @Composable () -> Unit = {
+    if (history == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+     RecordingButton(onClick = onToggleRecording, modifier = Modifier.weight(1f))
+     StopRecordingButton(onStopRecording, Modifier.weight(1f))
+     GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.weight(1f), compact = true)
     }
+    if (includeFullDash) RemoteEndpointRow()
    }
-   if (!includeFullDash) SummaryGauges()
-   if (includeFullDash) {
+   if (!includeFullDash) {
+    SummaryGauges()
+    if (history == null) Spacer(Modifier.height(8.dp))
+    actions()
+   } else {
     Text(if(history != null) "历史文件 · 非实时数据" else Live.status, style = MaterialTheme.typography.bodySmall)
-    RemoteEndpointRow()
-    Dashboard(frame, landscape = false)
+    Dashboard(frame, portraitActions = actions)
     TextButton(onClick = onUsbDebug) { Text("USB 设备调试") }
     Text("版本 ${cmtsVersionLabel(LocalContext.current)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val context = LocalContext.current
@@ -738,26 +709,30 @@ private fun MainCaptureScreen(
    }
   }
 
-  Box(Modifier.fillMaxSize()) {
+  val sheetSurface = if (sheetExpanded) Modifier.cmtsBackdrop()
+    else Modifier.sheetGlass(RoundedCornerShape(topStart = BottomGlassRadius, topEnd = BottomGlassRadius))
+  // Paint the entire moving sheet so dragging above its peek height never reveals a strip of map.
+  Box(Modifier.fillMaxSize().then(sheetSurface)) {
   Column(
    Modifier.fillMaxWidth()
     .then(if (sheetExpanded) Modifier.fillMaxHeight() else Modifier.height(portraitPeekHeight))
-    .padding(horizontal = 16.dp),
+    .padding(horizontal = 14.dp),
    verticalArrangement = Arrangement.spacedBy(4.dp)
   ) {
    Box(Modifier.fillMaxWidth().height(12.dp), contentAlignment = Alignment.Center) {
     Box(Modifier.width(32.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
    }
    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    CmtsIcon(pageIcons[panelPager.currentPage], 18.dp, CmtsColors.Gold)
+    Spacer(Modifier.width(5.dp))
     Column(Modifier.weight(1f)) {
-     Text(listOf("实时仪表", "性能测试", "车辆姿态", "回放曲线")[panelPager.currentPage],
-      color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+     Text(pageName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
      if (!sheetExpanded && history == null) Text(title, style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+       color = if (Live.running) CmtsColors.Success else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
     if (!sheetExpanded && history == null && panelPager.currentPage == 2) AttitudeZeroAction()
-    TextButton(onClick = onToggleExpand) { Text(if (sheetExpanded) "收起 ↓" else "展开 ↑") }
-    TextButton(onClick = fullscreenAction) { Text("全屏地图 ↓") }
+    ToolAction(if (sheetExpanded) "收起" else "展开", if (sheetExpanded) Glyph.Down else Glyph.Up, onToggleExpand)
+    ToolAction("只看地图", Glyph.Map, fullscreenAction)
    }
    val systemConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
    val pagerConfig = remember(systemConfig) {
@@ -797,18 +772,18 @@ private fun MainCaptureScreen(
  }
 
  @Composable
- fun LandscapePanelBody(onCollapse: () -> Unit, isFull: Boolean = false) {
-  val context = LocalContext.current
-  val power = context.getSystemService(android.os.PowerManager::class.java)
+ fun LandscapePanelBody(onCollapse: () -> Unit, isFull: Boolean, onResize: () -> Unit) {
   var speedMenu by remember { mutableStateOf(false) }
-  Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+  Row(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 3.dp)) {
    PageDots(panelPager, vertical = true)
+   Spacer(Modifier.width(9.dp))
    Column(
    Modifier.weight(1f).fillMaxHeight(),
    verticalArrangement = Arrangement.spacedBy(4.dp)
   ) {
    BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val inlineReplay = maxWidth >= 480.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val toolbarLimit = (maxWidth - 188.dp).coerceAtLeast(110.dp)
+    val inlineReplay = maxWidth >= 570.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     @Composable fun PlaybackActions() {
      if (history == null) return
      TextButton(onClick = { if (replayIndex == history.frames.lastIndex) onReplayIndex(0); onPlaying(!playing) }) { Text(if (playing) "暂停" else "播放") }
@@ -825,13 +800,26 @@ private fun MainCaptureScreen(
     }
     Column {
      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1)
-      if (history == null && panelPager.currentPage == 2) AttitudeZeroAction()
-      if (history == null) TextButton(onClick = onToggleRecording) { Text(if(Live.running) { if (Live.recordingPaused) "继续记录" else "暂停记录" } else "开始记录", style = MaterialTheme.typography.titleLarge) }
-      if (inlineReplay) PlaybackActions()
-      TextButton(onClick = onUsbDebug) { Text("USB") }
-      Text("v${cmtsVersionLabel(LocalContext.current)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      TextButton(onClick = onCollapse) { Text(if (panelOnEnd) "收起 →" else "收起 ←") }
+      CmtsIcon(pageIcons[panelPager.currentPage], 18.dp, CmtsColors.Gold)
+      Spacer(Modifier.width(5.dp))
+      Column(Modifier.weight(1f)) {
+       Text(pageName, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+       Text(title, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+      }
+      Row(Modifier.widthIn(max = toolbarLimit)
+       .horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+       if (history == null && panelPager.currentPage == 2) AttitudeZeroAction()
+       if (history == null) {
+        ToolAction(if (!Live.running) "开始记录" else if (Live.recordingPaused) "继续记录" else "暂停记录",
+         if (Live.running && !Live.recordingPaused) Glyph.Pause else Glyph.Play, onToggleRecording, accent = true)
+        if (Live.running) StopRecordingButton(onStopRecording, Modifier.width(84.dp).height(48.dp))
+       }
+       if (inlineReplay) PlaybackActions()
+       TextButton(onClick = onUsbDebug) { Text("USB") }
+       if (isFull && !Live.running) Text("v${cmtsVersionLabel(LocalContext.current)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+       ToolAction(if (isFull) "分屏" else "全宽", if (panelOnEnd == isFull) Glyph.Right else Glyph.Left, onResize)
+      }
+      ToolAction("收起", if (panelOnEnd) Glyph.Right else Glyph.Left, onCollapse)
      }
      if (history != null && !inlineReplay) Row { PlaybackActions() }
     }
@@ -851,7 +839,7 @@ private fun MainCaptureScreen(
     when (page) {
      0 -> Box(Modifier.fillMaxSize()) {
       Dashboard(frame, landscape = true, landscapeSource = if (history == null) {
-       { GnssSourceSwitch(onSelect = onSelectGnssSource, compact = true) }
+       { GnssSourceSwitch(onSelect = onSelectGnssSource, modifier = Modifier.fillMaxWidth(), compact = true) }
       } else null)
      }
      2 -> AttitudePane(frame, landscape = true, history = history)
@@ -877,14 +865,13 @@ private fun MainCaptureScreen(
     sheetDragHandle = null,
     sheetSwipeEnabled = true,
     containerColor = Color.Transparent,
-    sheetShape = if (sheet.bottomSheetState.currentValue == SheetValue.Expanded) androidx.compose.ui.graphics.RectangleShape
-     else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    sheetShape = androidx.compose.ui.graphics.RectangleShape,
+    sheetShadowElevation = 0.dp, sheetTonalElevation = 0.dp,
     sheetPeekHeight = portraitPeekHeight,
-    sheetContainerColor = MaterialTheme.colorScheme.surface, sheetContentColor = MaterialTheme.colorScheme.onSurface,
+    sheetContainerColor = Color.Transparent, sheetContentColor = MaterialTheme.colorScheme.onSurface,
     sheetContent = {
      PortraitPanelBody(
       fullscreenAction = { scope.launch { sheet.bottomSheetState.hide() } },
-      expandLabel = if(sheet.bottomSheetState.currentValue == SheetValue.Expanded) "下拉返回地图 ↓" else "上拉全屏后可切换性能测试 ↑",
       onToggleExpand = {
        scope.launch {
         if(sheet.bottomSheetState.currentValue == SheetValue.Expanded) sheet.bottomSheetState.partialExpand() else sheet.bottomSheetState.expand()
@@ -894,23 +881,25 @@ private fun MainCaptureScreen(
      )
     }
    ) {
-    // Keep map out of status bar (matches landscape safeDrawingPadding). Expanded sheet
-    // stops under status insets; without this strip the map peeks as a top seam.
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-     TrackMap(Modifier.layout { measurable, bounds ->
-      val visibleHeight = runCatching { sheet.bottomSheetState.requireOffset().toInt() }
-       .getOrDefault(bounds.maxHeight).coerceIn(1, bounds.maxHeight.coerceAtLeast(1))
-      val map = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(bounds.maxWidth, visibleHeight))
-      layout(bounds.maxWidth, bounds.maxHeight) { map.placeRelative(0, 0) }
-     }, replayTrack, controlsOnStart = false)
+    // The sheet changes the camera anchor, never the dimensions of the provider.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+     val height = constraints.maxHeight
+     val fallback = with(LocalDensity.current) { portraitPeekHeight.roundToPx() }
+     val hidden = sheet.bottomSheetState.currentValue == SheetValue.Hidden
+     val visible = runCatching { sheet.bottomSheetState.requireOffset().roundToInt() }
+      .getOrDefault(if (hidden) height else height - fallback).coerceIn(0, height)
+     TrackMap(Modifier.fillMaxSize(), replayTrack, onOpenFiles = onOpenFiles, cover = MapCover(bottom = height - visible))
     }
    }
-   if(sheet.bottomSheetState.currentValue != SheetValue.Expanded) {
-    MapControl(onClick = onOpenFiles, modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp)) { Text("记录与文件") }
-   }
    if(sheet.bottomSheetState.currentValue == SheetValue.Hidden) {
-    Button(onClick = { scope.launch { sheet.bottomSheetState.partialExpand() } }, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)) {
-     Text(if(Live.running) "记录中 · 打开仪表盘 ↑" else "开始记录 / 仪表盘 ↑")
+    Surface(onClick = { scope.launch { sheet.bottomSheetState.partialExpand() } }, shape = GlassShape,
+      color = OverlayFill, border = GlassRim, contentColor = CmtsColors.Gold,
+      modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 37.dp)) {
+     Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+      CmtsIcon(Glyph.Dash)
+      Spacer(Modifier.width(7.dp))
+      Text(if (history != null) "返回回放" else if (Live.running) "记录中 · 打开仪表盘" else "打开仪表盘")
+     }
     }
    }
   } else {
@@ -922,7 +911,7 @@ private fun MainCaptureScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
      val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
      // Keep peek < half < full on all densities (never coerceIn with min>max).
-     val peekPx = minOf(with(density) { 212.dp.toPx() }, maxW * 0.32f).coerceAtLeast(minOf(56f, maxW))
+     val peekPx = minOf(with(density) { 244.dp.toPx() }, maxW * 0.36f).coerceAtLeast(minOf(56f, maxW))
      val halfPx = minOf(maxW * 0.72f, maxW).coerceAtLeast(minOf(peekPx + 1f, maxW))
      val fullPx = maxW
      val anchors = remember(maxW, peekPx, halfPx, fullPx) {
@@ -959,14 +948,11 @@ private fun MainCaptureScreen(
       }
       return runCatching { dragState.requireOffset() }.getOrDefault(fallback).toInt().coerceIn(0, maxW.toInt())
      }
-     TrackMap(Modifier.layout { measurable, bounds ->
-      val covered = panelWidth()
-      val width = (bounds.maxWidth - covered).coerceAtLeast(1)
-      val map = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, bounds.maxHeight))
-      layout(bounds.maxWidth, bounds.maxHeight) { map.placeRelative(if (panelOnEndNow) 0 else covered, 0) }
-     }, replayTrack, controlsOnStart = controlsOnStart)
+     val covered = panelWidth()
+     val cover = if (panelOnEndNow) MapCover(right = covered) else MapCover(left = covered)
+     TrackMap(Modifier.fillMaxSize(), replayTrack, controlsOnStart, onOpenFiles, cover)
      Surface(
-      color = MaterialTheme.colorScheme.surface,
+       color = Color.Transparent,
       contentColor = MaterialTheme.colorScheme.onSurface,
       modifier = Modifier
        .align(panelAlign)
@@ -978,6 +964,8 @@ private fun MainCaptureScreen(
         )
         layout(w, placeable.height) { placeable.placeRelative(0, 0) }
        }
+       .then(if (dragState.currentValue == SidePanelAnchor.Full) Modifier.cmtsBackdrop()
+        else Modifier.sheetGlass(RoundedCornerShape(SideGlassRadius)))
      ) {
       if(!hidden) Row(Modifier.fillMaxSize()) {
        // Map-facing drag handle — primary way to peek / half / full
@@ -986,12 +974,11 @@ private fun MainCaptureScreen(
          Modifier
           .fillMaxHeight()
           .width(22.dp)
-          .background(MaterialTheme.colorScheme.surfaceContainerHigh)
           .semantics { contentDescription = "拖动展开或收起仪表面板" }
           .anchoredDraggable(dragState, reverseDirection = true, orientation = Orientation.Horizontal),
          contentAlignment = Alignment.Center
         ) {
-         Text("‖", color = Color(0xFFD4AF37), style = MaterialTheme.typography.titleMedium)
+          Box(Modifier.size(4.dp, 48.dp).background(Color(0x65FFFFFF), CircleShape))
         }
        }
        Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -999,7 +986,7 @@ private fun MainCaptureScreen(
          VerticalPager(panelPager, Modifier.fillMaxSize()) { page ->
           when (page) {
            1 -> com.cmts.mobile.performance.CompactPerformanceResults(filesDir)
-           2 -> CompactAttitude(frame)
+            2 -> CompactAttitude(frame, history = history)
            3 -> history?.let { ReplayCurves(it, replayIndex) { index -> onPlaying(false); onReplayIndex(index) } }
            else -> LandscapePeekChrome(
           title = title, frame = frame,
@@ -1007,6 +994,16 @@ private fun MainCaptureScreen(
           onStop = onStopRecording,
           pullHint = if (panelOnEndNow) "上下翻页 · 侧拉展开 ←" else "上下翻页 · 侧拉展开 →",
           onSelectGnssSource = onSelectGnssSource,
+          expand = { scope.launch { dragState.animateTo(SidePanelAnchor.Half) } },
+          playback = {
+           if (history != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+             TextButton(onClick = { if (replayIndex == history.frames.lastIndex) onReplayIndex(0); onPlaying(!playing) }) { Text(if (playing) "暂停" else "播放") }
+             TextButton(onClick = onExitReplay) { Text("退出回放") }
+            }
+            ReplaySeekBar(history, replayIndex, { onPlaying(false) }, onReplayIndex)
+           }
+          },
          )
           }
          }
@@ -1014,6 +1011,9 @@ private fun MainCaptureScreen(
          LandscapePanelBody(
           onCollapse = { scope.launch { dragState.animateTo(SidePanelAnchor.Peek) } },
           isFull = dragState.currentValue == SidePanelAnchor.Full,
+          onResize = { scope.launch {
+           dragState.animateTo(if (dragState.currentValue == SidePanelAnchor.Full) SidePanelAnchor.Half else SidePanelAnchor.Full)
+          } },
          )
         }
        }
@@ -1022,29 +1022,23 @@ private fun MainCaptureScreen(
          Modifier
           .fillMaxHeight()
           .width(22.dp)
-          .background(MaterialTheme.colorScheme.surfaceContainerHigh)
           .semantics { contentDescription = "拖动展开或收起仪表面板" }
           .anchoredDraggable(dragState, reverseDirection = false, orientation = Orientation.Horizontal),
          contentAlignment = Alignment.Center
         ) {
-         Text("‖", color = Color(0xFFD4AF37), style = MaterialTheme.typography.titleMedium)
+          Box(Modifier.size(4.dp, 48.dp).background(Color(0x65FFFFFF), CircleShape))
         }
        }
       }
      }
      if(hidden) {
-      Box(Modifier.align(panelAlign).width(28.dp).height(80.dp)
-       .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-       .anchoredDraggable(dragState, reverseDirection = panelOnEndNow, orientation = Orientation.Horizontal), contentAlignment = Alignment.Center) {
-       Text(if(panelOnEndNow) "‹" else "›", color = Color(0xFFD4AF37))
+       Box(Modifier.align(panelAlign).width(48.dp).height(110.dp)
+        .background(OverlayFill, GlassShape)
+        .anchoredDraggable(dragState, reverseDirection = panelOnEndNow, orientation = Orientation.Horizontal)
+        .clickable { scope.launch { dragState.animateTo(SidePanelAnchor.Peek) } }
+        .semantics { contentDescription = "打开仪表盘" }, contentAlignment = Alignment.Center) {
+        CmtsIcon(Glyph.Dash, 22.dp, CmtsColors.Gold)
       }
-     }
-     val filesAlign = if (controlsOnStart) Alignment.TopStart else Alignment.TopEnd
-     if (dragState.currentValue != SidePanelAnchor.Full) {
-      MapControl(
-       onClick = onOpenFiles,
-       modifier = Modifier.align(filesAlign).padding(8.dp)
-      ) { Text("记录与文件") }
      }
     }
    }
@@ -1052,27 +1046,8 @@ private fun MainCaptureScreen(
  }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @Composable
-private fun RemoteEndpointRow() {
+internal fun RemoteEndpointRow(compact: Boolean = false) {
  val context = LocalContext.current
  val store = remember { RemoteIdentityStore(context) }
  var showDetails by remember { mutableStateOf(false) }
@@ -1107,15 +1082,19 @@ private fun RemoteEndpointRow() {
   cm.setPrimaryClip(ClipData.newPlainText("cmts-pairing-uri", uri))
   Toast.makeText(context, "已复制连接串", Toast.LENGTH_SHORT).show()
  }
- Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+ Row(if (compact) Modifier else Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
   val connectionStatus = when {
    !running -> "通信已关闭"
    subscribers > 0 -> "已连接 · 已订阅数据"
    clients > 0 -> "已连接"
    else -> "未连接"
   }
-  Text("电脑连接：$connectionStatus", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-  TextButton(onClick = { showDetails = true }) { Text("连接详情") }
+  if (!compact) {
+   CmtsIcon(Glyph.Computer, 17.dp, CmtsColors.Gold)
+   Spacer(Modifier.width(6.dp))
+   Text("电脑连接 · $connectionStatus", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+  }
+  ToolAction("连接详情", Glyph.Right, { showDetails = true }, accent = true)
  }
  if (showDetails) AlertDialog(
   onDismissRequest = { showDetails = false },

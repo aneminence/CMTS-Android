@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
@@ -37,8 +38,13 @@ internal object SatelliteTiles {
 }
 
 @Composable
-fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false, trackColor: Color = Color(0xFFD4AF37)) {
- val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>? = null, controlsOnStart: Boolean = false, trackColor: Color = Color(0xFFD4AF37), cover: MapCover = MapCover()) {
+
+ val context = LocalContext.current
+ val userAgent = remember(context) {
+  val version = cmtsVersionLabel(context).takeUnless { it == "—" }?.let { "/$it" }.orEmpty()
+  "CMTS-Mobile$version (Android; ${context.packageName})"
+ }
  var center by remember { mutableStateOf(project(39.086, 117.314)) }
  var zoom by remember { mutableDoubleStateOf(13.0) }
  var follow by remember { mutableStateOf(true) }
@@ -65,11 +71,13 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
  val count = 1 shl z
  val tileSize = 256.0 * 2.0.pow(zoom - z)
  val worldSize = tileSize * count
- val left = center.x * worldSize - dimensions.width / 2.0
- val top = center.y * worldSize - dimensions.height / 2.0
- val visible = remember(z, tileSize, center, dimensions) {
+ val anchorX = cover.centerX(dimensions.width)
+ val anchorY = cover.centerY(dimensions.height)
+ val left = center.x * worldSize - anchorX
+ val top = center.y * worldSize - anchorY
+ val visible = remember(z, tileSize, center, dimensions, cover) {
   buildList {
-   if (dimensions.width > 0 && dimensions.height > 0) {
+   if (cover.usable(dimensions.width, dimensions.height)) {
     for (y in floor(top / tileSize).toInt()..floor((top + dimensions.height) / tileSize).toInt()) {
      if (y !in 0 until count) continue
      for (x in floor(left / tileSize).toInt()..floor((left + dimensions.width) / tileSize).toInt()) {
@@ -95,7 +103,7 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
         val parts = key.split('/').map { it.toInt() }
         val connection = URL(SatelliteTiles.url(parts[0], parts[1], parts[2])).openConnection() as HttpURLConnection
         try {
-         connection.setRequestProperty("User-Agent", "CMTS-Mobile/0.1.0 (Android; com.cmts.mobile)")
+         connection.setRequestProperty("User-Agent", userAgent)
          connection.connectTimeout = 5000; connection.readTimeout = 5000
          check(connection.responseCode == 200)
          connection.inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
@@ -116,8 +124,8 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
    }
   }
  }
- Box(modifier.clipToBounds().background(Color(0xFF20272D))) {
-  Canvas(Modifier.fillMaxSize().onSizeChanged { dimensions = it }.pointerInput(Unit) {
+ Box(modifier.clipToBounds().background(Color(0xFF171919))) {
+  Canvas(Modifier.fillMaxSize().blurCoveredMap(cover).onSizeChanged { dimensions = it }.pointerInput(Unit) {
    detectTransformGestures { _, pan, scale, _ ->
     follow = false
     val size = 256 * 2.0.pow(zoom)
@@ -131,7 +139,7 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
     if(parts[0] == z) continue
     val n = 1 shl parts[0]
     val edge = worldSize / n
-    val dx = wrappedDelta((parts[1] + 0.5) / n - center.x) * worldSize + size.width / 2 - edge / 2
+    val dx = wrappedDelta((parts[1] + 0.5) / n - center.x) * worldSize + anchorX - edge / 2
     val dy = parts[2].toDouble() / n * worldSize - top
     if(dx + edge < 0 || dy + edge < 0 || dx > size.width || dy > size.height) continue
     drawImage(bitmap, dstOffset = IntOffset(dx.roundToInt(), dy.roundToInt()),
@@ -143,7 +151,7 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
    }
     fun screen(index: Int): Offset {
      val w = projected[index]
-    return Offset((wrappedDelta(w.x - center.x) * worldSize + size.width / 2).toFloat(), ((w.y - center.y) * worldSize + size.height / 2).toFloat())
+    return Offset((wrappedDelta(w.x - center.x) * worldSize + anchorX).toFloat(), ((w.y - center.y) * worldSize + anchorY).toFloat())
    }
     for (i in 1 until track.size) {
      if (track[i].nanos - track[i-1].nanos in 1..10_000_000_000L) drawLine(trackColor, screen(i-1), screen(i), 5f)
@@ -159,24 +167,42 @@ fun GoogleTrackMap(modifier: Modifier = Modifier, offlineTrack: List<TrackPoint>
     drawCircle(Color.White, 12f, p); drawCircle(Color(0xFFD4AF37), 8f, p)
    }
   }
-  if(!landscape) Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp)) {
-   Surface(color = Color(0xDD15171C), shape = MaterialTheme.shapes.medium) {
-    Column(Modifier.padding(10.dp)) {
-     Text("CMTS · 地图", color = Color(0xFFD4AF37))
-     Text(SatelliteTiles.attribution, style = MaterialTheme.typography.labelSmall)
-     Text(if (offlineTrack != null) "历史轨迹 · WGS84" else if (Live.emulator) "模拟器数据 · 非真机验收" else "手机 GNSS · WGS84", style = MaterialTheme.typography.labelSmall)
-     if (latest == null) Text("暂无 GNSS · 默认浏览天津东丽区", style = MaterialTheme.typography.labelSmall)
-     if (failed) Text("底图加载失败，采集不受影响", color = Color(0xFFFFC07A), style = MaterialTheme.typography.labelSmall)
-     if (failed) TextButton(onClick = { retry++ }) { Text("重试底图") }
+  MapNavigation(controlsOnStart, cover, follow, { follow = !follow },
+    { zoom = (zoom + 1).coerceAtMost(SatelliteTiles.MAX_ZOOM.toDouble()) },
+    { zoom = (zoom - 1).coerceAtLeast(1.0) })
+  BoxWithConstraints(Modifier.fillMaxSize().visibleMap(cover)) {
+   val mode = when {
+    offlineTrack != null -> "历史轨迹 · WGS84"
+    Live.emulator -> "模拟器数据 · 非真机验收"
+    else -> "WGS84"
+   }
+   // The zoom keys turn horizontal on short maps. Reserve their whole width beside the credit.
+   val horizontalKeys = maxHeight < 244.dp && maxWidth > 185.dp
+   val freeWidth = maxWidth - if (horizontalKeys) 168.dp else 66.dp
+   if (freeWidth >= 64.dp && maxHeight > 80.dp) {
+    val latitude = Math.toDegrees(atan(sinh(PI * (1 - 2 * center.y))))
+    Box(Modifier.align(if (controlsOnStart) Alignment.BottomEnd else Alignment.BottomStart)) {
+     SatelliteCredit(controlsOnStart, worldSize, latitude, if (freeWidth >= 264.dp) mode else "",
+       horizontalKeys, showScale = freeWidth >= 152.dp)
     }
    }
-  }
-  if(landscape) Text(SatelliteTiles.attribution, modifier = Modifier.align(Alignment.TopCenter).padding(6.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
-  Column(Modifier.align(if(controlsOnStart) Alignment.TopStart else Alignment.TopEnd).statusBarsPadding().padding(top = 168.dp, start = 12.dp, end = 12.dp), horizontalAlignment = if(controlsOnStart) Alignment.Start else Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-   MapControl(onClick = { zoom = (zoom + 1).coerceAtMost(SatelliteTiles.MAX_ZOOM.toDouble()) }) { Text("＋") }
-   MapControl(onClick = { zoom = (zoom - 1).coerceAtLeast(1.0) }) { Text("－") }
-
-   MapControl(onClick = { follow = !follow }) { Text(if (follow) "已锁定" else "锁定定位") }
+   if ((latest == null || failed) && maxHeight >= 140.dp && maxWidth > 135.dp) {
+    val narrow = maxWidth < 296.dp
+    val warningWidth = if (narrow) 165.dp else maxWidth - 195.dp
+    val warning = when {
+     failed -> "底图加载失败，采集不受影响"
+     narrow -> "等待定位"
+     else -> "暂无 GNSS · 默认浏览天津东丽区"
+    }
+    Surface(modifier = Modifier.align(if (narrow) Alignment.TopCenter else if (controlsOnStart) Alignment.TopEnd else Alignment.TopStart)
+      .padding(top = if (narrow) 68.dp else 12.dp, start = 10.dp, end = 10.dp)
+      .widthIn(max = warningWidth), shape = GlassShape, color = OverlayFill, border = GlassRim) {
+     Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp)) {
+      Text(warning, color = if (failed) CmtsColors.Warning else Color.White, style = MaterialTheme.typography.labelSmall)
+      if (failed) TextButton(onClick = { retry++ }) { Text("重试底图") }
+     }
+    }
+   }
   }
  }
 }
