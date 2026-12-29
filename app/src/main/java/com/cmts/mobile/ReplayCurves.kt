@@ -118,26 +118,32 @@ internal fun ReplayCurves(data: ReplayData, index: Int, seek: (Int) -> Unit) {
  val colors = MaterialTheme.colorScheme
  val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
  val chartHeight = if (isLandscape) 144.dp else 220.dp
- val low = bounds.first
- val extent = (bounds.second-low).coerceAtLeast(.01)
+ // Five tick labels need four distinguishable steps even for a stationary vehicle.
+ val rangeHeight = bounds.second - bounds.first
+ val extent = rangeHeight.coerceAtLeast(.04)
+ val low = bounds.first - (extent - rangeHeight) / 2
  val numberStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-  Surface(color = colors.secondaryContainer, shape = MaterialTheme.shapes.small) {
-   Text("历史回放 · 非实时数据", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = colors.onSecondaryContainer, style = MaterialTheme.typography.labelMedium)
+  Surface(color = CmtsColors.Replay.copy(alpha = .12f), shape = GlassShape) {
+   Text("历史回放 · 非实时数据", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = CmtsColors.Replay, style = MaterialTheme.typography.labelMedium)
   }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
    Box(Modifier.weight(1f)) {
-    FilledTonalButton(onClick={menu=true}, modifier = Modifier.fillMaxWidth()) { Text(channel.label + " ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    FilledTonalButton(onClick = { menu = true }, shape = GlassShape, border = GlassRim,
+     colors = ButtonDefaults.filledTonalButtonColors(containerColor = MeterFill), modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(6.dp)) {
+     Text(channel.label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+     CmtsIcon(Glyph.Down, 15.dp)
+    }
     DropdownMenu(menu,{menu=false}) { replayChannels.forEach { c -> DropdownMenuItem({Text(c.label)}, {channel=c;menu=false}) } }
    }
-   OutlinedButton(onClick={zoom=if(zoom==8) 1 else zoom*2}) { Text("时间窗 1/$zoom") }
+   OutlinedButton(onClick={zoom=if(zoom==8) 1 else zoom*2}, shape = GlassShape, contentPadding = PaddingValues(7.dp)) { Text("时间窗 1/$zoom") }
   }
-  Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)) {
+  Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
     Column(Modifier.weight(1f)) {
      Text("游标处 · ${channel.label}", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-     Text(dashboardValue(values?.get(index)), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = colors.onSurface)
+     Text(dashboardValue(values?.get(index)), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = CmtsColors.Gold)
     }
     Text("${dashboardValue((frames[index].nanos-first)/1e9)} s", style = numberStyle, color = colors.primary)
    }
@@ -191,12 +197,13 @@ private fun ReplayScores(session: File) {
  var busy by remember { mutableStateOf(false) }
  var rows by remember(session) { mutableStateOf(emptyList<String>()) }
  val scope=rememberCoroutineScope()
- Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+ Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
  Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
  Text("离线性能计分", style = MaterialTheme.typography.titleMedium)
  Text("使用会话原始 GNSS 速度；生成独立成绩版本。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
  OutlinedTextField(input,{input=it},label={Text("起速-终速 km/h")},supportingText = { Text("多段用逗号分隔，例如 0-60,0-100,100-0") },enabled=!busy, modifier = Modifier.fillMaxWidth())
- FilledTonalButton(enabled=!busy,modifier = Modifier.fillMaxWidth(),onClick={
+ FilledTonalButton(enabled=!busy,modifier = Modifier.fillMaxWidth(), shape = GlassShape, border = GlassRim,
+   colors = ButtonDefaults.filledTonalButtonColors(containerColor = CmtsColors.Gold.copy(alpha = .14f), contentColor = CmtsColors.Gold), onClick={
   busy=true
   rows=emptyList()
   scope.launch {

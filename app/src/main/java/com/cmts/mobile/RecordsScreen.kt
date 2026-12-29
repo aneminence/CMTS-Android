@@ -53,15 +53,26 @@ fun RecordsScreen(
    records = records.map { if (it.dir == updated.dir) updated else it }
   }
  }
- Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-   TextButton(onClick = onBack) { Text("← 实时地图") }
-   Text("本地会话", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+ Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+   CmtsIcon(Glyph.Folder, 21.dp, CmtsColors.Gold)
+   Spacer(Modifier.width(8.dp))
+   Text("记录与文件", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1)
+   ToolAction("实时地图", Glyph.Back, onBack, accent = true)
   }
-  Text("记录与文件", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-  Text("查看已保存会话，回放轨迹或导出数据。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-  Text("CMTS ${cmtsVersionLabel(LocalContext.current)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-  FilledTonalButton(onClick = onOpen, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("打开 VBO / KML 文件") }
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+   Text("本地会话", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   Spacer(Modifier.weight(1f))
+   Text("CMTS ${cmtsVersionLabel(LocalContext.current)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+  Surface(onClick = onOpen, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    shape = GlassShape, color = CmtsColors.Gold.copy(alpha = .13f), border = GlassRim, contentColor = CmtsColors.Gold) {
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+    CmtsIcon(Glyph.Folder)
+    Spacer(Modifier.width(7.dp))
+    Text("打开 VBO / KML 文件", style = MaterialTheme.typography.labelLarge)
+   }
+  }
   if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
   if(status.isNotEmpty()) RecordNotice(status)
   if(recomputeStatus.isNotEmpty()) RecordNotice(recomputeStatus)
@@ -75,14 +86,14 @@ fun RecordsScreen(
    TextButton(onClick = { refresh++ }, enabled = !busy) { Text("刷新") }
   }
   if (!loaded && records.isEmpty()) {
-   Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+   Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
     Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
      Text("正在加载记录…", style = MaterialTheme.typography.titleMedium)
      Text("已有会话不会被删除，列表马上出来；里程会在后台补算。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
    }
   } else if (records.isEmpty()) {
-   Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+   Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
     Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
      Text("暂无试验记录", style = MaterialTheme.typography.titleMedium)
      Text("开始并保存一次记录后，会话会显示在这里。也可以打开已有 VBO 或 KML 文件。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -113,7 +124,7 @@ fun RecordsScreen(
    var moreMenu by remember { mutableStateOf(false) }
    val canExport = !busy && !Live.running && record.closed
    Card(onClick = { if (opened == session) opened = null else onReplay(session) }, enabled = !busy && record.closed,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill),
     modifier = Modifier.fillMaxWidth().offset { IntOffset(offset.roundToInt(), 0) }) {
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -194,7 +205,7 @@ internal fun formatTripDistance(meters: Double): String =
 
 @Composable
 private fun ImportedVboCard(imported: VboData, onCloseFile: () -> Unit) {
- Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+ Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
   Text("离线 VBO", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
   Text("文件预览 · 非手机实时数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,7 +230,7 @@ private fun ImportedVboCard(imported: VboData, onCloseFile: () -> Unit) {
 
 @Composable
 private fun ImportedKmlCard(imported: KmlData, onCloseFile: () -> Unit) {
- Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+ Card(shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
    Text("离线 KML", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
    Text("${imported.name} · ${imported.track.size} 个轨迹点 · 非手机实时数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

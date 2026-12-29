@@ -1,7 +1,11 @@
 package com.cmts.mobile
 
+import com.cmts.mobile.remote.RemoteBridge
 import android.content.Context
 import android.os.SystemClock
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.util.Locale
-import com.cmts.mobile.remote.RemoteBridge
 
 internal fun cmtsVersionLabel(context: Context): String {
  val name = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
@@ -46,36 +49,21 @@ internal fun displayVehicleAxes(zero: MountZero, samples: Map<String, Sample>): 
 }
 
 @Composable
-internal fun Dashboard(replay: ReplayFrame? = null, landscape: Boolean = false, landscapeSource: (@Composable () -> Unit)? = null) {
+internal fun Dashboard(replay: ReplayFrame? = null, landscape: Boolean = false, landscapeSource: (@Composable () -> Unit)? = null,
+                       portraitActions: @Composable () -> Unit = {}) {
  if (landscape) {
   DashboardLandscape(replay, landscapeSource)
  } else {
-  DashboardPortrait(replay)
+  DashboardPortrait(replay, portraitActions)
   Spacer(Modifier.height(12.dp))
   EstimatePanel(replay)
  }
 }
 
 @Composable
-private fun EstimatePanel(replay: ReplayFrame?, landscape: Boolean = false, source: (@Composable () -> Unit)? = null) {
+private fun EstimatePanel(replay: ReplayFrame?) {
  var show by rememberSaveable { mutableStateOf(false) }
- if (landscape) {
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-   if (source != null) {
-    Box(Modifier.width(176.dp)) { source() }
-    Spacer(Modifier.weight(1f))
-   } else Text(if (replay != null) "历史仪表" else "实时仪表", style = MaterialTheme.typography.titleSmall,
-    modifier = Modifier.weight(1f))
-   TextButton(onClick = { show = true }) { Text("姿态估算 · 实验对照") }
-  }
-  if (show) AlertDialog(
-   onDismissRequest = { show = false },
-   title = { Text("车辆姿态估算 · 实验对照") },
-   text = { Column(Modifier.verticalScroll(rememberScrollState())) { EstimateDetails(replay) } },
-   confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
-  )
- } else {
-  Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+ Card(Modifier.fillMaxWidth(), shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
      Column(Modifier.weight(1f)) {
@@ -88,7 +76,6 @@ private fun EstimatePanel(replay: ReplayFrame?, landscape: Boolean = false, sour
     if (show) EstimateDetails(replay)
    }
   }
- }
 }
 
 @Composable
@@ -120,51 +107,115 @@ private fun EstimateDetails(replay: ReplayFrame?) {
 }
 
 @Composable
-private fun DashboardPortrait(replay: ReplayFrame?) {
+private fun DashboardPortrait(replay: ReplayFrame?, actions: @Composable () -> Unit) {
  val d = rememberDashboardModel(replay)
- Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+ Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
   SpeedModule(d, Modifier.fillMaxWidth())
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-   Gauge("高度", d.alt, "m", Modifier.weight(1f))
-   Gauge("气压", d.pressure, "mbar", Modifier.weight(1f))
+  Column(Modifier.fillMaxWidth().meterGlass()) {
+   if (replay == null) {
+    TripSummaryLine(d, false)
+    MeterRule()
+   }
+   MeterRow {
+    TripValue("高度", d.alt, "m")
+    TripValue("气压", d.pressure, "mbar")
+    TripValue("可见/定位", d.satellites, "颗")
+   }
   }
-  if (replay == null) TripSummaryLine(d)
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-   Gauge("水平精度", d.hAcc, "m", Modifier.weight(1f))
-   Gauge("垂直精度", d.vAcc, "m", Modifier.weight(1f))
-   Gauge("可见/定位", d.satellites, "颗", Modifier.weight(1f))
-  }
+  actions()
+  Text(d.gpsStatus, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
   AxisGroup("线加速度", "车辆坐标 · 已去重力", listOf("X · 向前", "Y · 向左", "Z · 向上"), d.accel, "m/s²")
   AxisGroup("角速度", if (d.zeroEnabled) "车辆坐标 · 已归零" else "车辆坐标", listOf("X 轴", "Y 轴", "Z 轴"), d.gyro, "°/s")
   AxisGroup("系统姿态", if (d.zeroEnabled) "相对安装 · 已归零" else "车辆坐标 · 未归零",
    listOf("横滚 X", "俯仰 Y", "偏航 Z"), d.attitude, "°")
-  if (replay == null) {
-   ZeroButtons(d)
-   Text(d.zeroHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  DashboardTools(replay, d, showConnection = false)
+  if (replay != null) {
+   Text(d.axisHint, style = MaterialTheme.typography.bodySmall)
+   Text(d.attitudeHint, style = MaterialTheme.typography.bodySmall)
   }
-  Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-   Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text("坐标与姿态说明", style = MaterialTheme.typography.labelLarge)
-    Text("顶部朝车头、屏幕朝上：X 前 / Y 左 / Z 上。", style = MaterialTheme.typography.bodySmall)
-    Text(if (d.zeroEnabled) "偏航为相对角度" else "偏航以磁北为参考", style = MaterialTheme.typography.bodySmall)
-    Text(d.axisHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(d.attitudeHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-   }
-  }
-  GnssCard(d)
  }
 }
 
 @Composable
-private fun AxisGroup(title: String, subtitle: String, labels: List<String>, values: List<String>, unit: String) {
- Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-   Text(title, style = MaterialTheme.typography.titleSmall)
-   Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier = Modifier.weight(1f))
+private fun SpeedModule(d: DashboardModel, modifier: Modifier) {
+ Row(modifier.heightIn(min = 112.dp).meterGlass().padding(horizontal = 12.dp, vertical = 9.dp),
+  verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+  ReadoutSpeed(d.speed, Modifier.weight(1.15f))
+  VerticalDivider(Modifier.height(74.dp), color = RowRule)
+  Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   MeterPair("水平精度", d.hAcc, "m")
+   MeterPair("垂直精度", d.vAcc, "m")
   }
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-   values.indices.forEach { i -> Gauge(labels[i], values[i], unit, Modifier.weight(1f)) }
+ }
+}
+
+@Composable
+private fun RowScope.TripValue(title: String, value: String, unit: String = "", wide: Boolean = false) {
+ val caption: @Composable () -> Unit = {
+  Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+ }
+ val reading: @Composable () -> Unit = {
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+   Text(value, Modifier.weight(1f, fill = false), maxLines = 1,
+    style = MaterialTheme.typography.titleMedium.copy(fontSize = if (wide) 14.sp else 18.sp, fontFeatureSettings = "tnum"))
+   if (unit.isNotEmpty()) Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+ }
+ if (wide) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+  caption()
+  reading()
+ } else Column(Modifier.weight(1f).heightIn(min = 56.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+  caption()
+  reading()
+ }
+}
+
+@Composable
+private fun MeterRow(wide: Boolean = false, content: @Composable RowScope.() -> Unit) {
+ Row(Modifier.fillMaxWidth().drawBehind {
+  val gap = 8.dp.toPx()
+  for (i in 1..2) {
+   val x = (size.width + gap) * i / 3f - gap / 2
+   drawLine(RowRule, Offset(x, size.height * .22f), Offset(x, size.height * .78f), 1.dp.toPx())
+  }
+ }.heightIn(min = if (wide) 34.dp else 56.dp), verticalAlignment = Alignment.CenterVertically,
+  horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+}
+
+@Composable
+private fun TripSummaryLine(d: DashboardModel, wide: Boolean) {
+ MeterRow(wide) {
+  TripValue("录制时间", d.recordTime, wide = wide)
+  TripValue("行驶时间", d.moveTime, wide = wide)
+  TripValue("行驶里程", d.tripDistance, "km", wide)
+ }
+}
+
+@Composable
+private fun MeterRule() = HorizontalDivider(Modifier.padding(horizontal = 9.dp), color = RowRule)
+
+@Composable
+private fun AxisGroup(title: String, subtitle: String, labels: List<String>, values: List<String>, unit: String) {
+ Column(Modifier.fillMaxWidth().meterGlass()) {
+  Row(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+   Text(title, color = CmtsColors.Gold, style = MaterialTheme.typography.labelLarge)
+   Spacer(Modifier.weight(1f))
+   Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+  MeterRule()
+  MeterRow { values.indices.forEach { i -> TripValue(labels[i], values[i], unit) } }
+ }
+}
+
+@Composable
+private fun LandscapeValue(title: String, value: String, unit: String, modifier: Modifier, speed: Boolean = false) {
+ Column(modifier.fillMaxWidth().padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
+  Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+  Row(Modifier.fillMaxWidth()) {
+   Text(value, Modifier.weight(1f).alignByBaseline(), maxLines = 1,
+    style = MaterialTheme.typography.titleMedium.copy(fontSize = if (value.length > 6) 15.sp else 19.sp, lineHeight = 22.sp),
+    color = if (speed) CmtsColors.Gold else MaterialTheme.colorScheme.onSurface)
+   Text(unit, Modifier.alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
   }
  }
 }
@@ -172,91 +223,78 @@ private fun AxisGroup(title: String, subtitle: String, labels: List<String>, val
 @Composable
 private fun DashboardLandscape(replay: ReplayFrame?, source: (@Composable () -> Unit)?) {
  val d = rememberDashboardModel(replay)
- Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-  if (replay == null) TripSummaryLine(d)
- BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
- val columnScale = ((maxWidth - 25.dp).value / 510f).coerceIn(0f, 1f)
- // Fit the four measurement columns in the viewport; details remain available by scrolling.
- Row(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-  Column(Modifier.width(150.dp * columnScale).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-   Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
-    if (source != null) source() else Text("历史仪表", style = MaterialTheme.typography.titleSmall)
-   }
-   Text("GNSS", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-   LandscapeGauge("速度", d.speed, "km/h", Modifier.fillMaxWidth().weight(1f))
-   LandscapeGauge("高度", d.alt, "m", Modifier.fillMaxWidth().weight(1f))
-   LandscapeGauge("可见/定位", d.satellites, "颗", Modifier.fillMaxWidth().weight(1f))
-  }
-  @Composable fun axis(title: String, labels: List<String>, values: List<String>, unit: String, extraTitle: String, extraValue: String, extraUnit: String) {
-   Column(Modifier.width(120.dp * columnScale).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    LandscapeGauge(extraTitle, extraValue, extraUnit, Modifier.fillMaxWidth().height(60.dp))
-    Text(title, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-    values.indices.forEach { i -> LandscapeGauge(labels[i], values[i], unit, Modifier.fillMaxWidth().weight(1f)) }
-   }
-  }
-  axis("线加速度", listOf("X 轴", "Y 轴", "Z 轴"), d.accel, "m/s²", "气压", d.pressure, "mbar")
-  axis(if (d.zeroEnabled) "角速度·已归零" else "角速度", listOf("X 轴", "Y 轴", "Z 轴"), d.gyro, "°/s", "水平精度", d.hAcc, "m")
-  axis(if (d.zeroEnabled) "姿态·已归零" else "姿态", listOf("横滚 X", "俯仰 Y", "偏航 Z"), d.attitude, "°", "垂直精度", d.vAcc, "m")
-  Column(Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-   Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) { EstimatePanel(replay, landscape = true) }
-   GnssCard(d)
-   if (replay == null) ZeroButtons(d)
-  }
- }
- }
- }
-}
-
-@Composable
-private fun LandscapeGauge(title: String, value: String, unit: String, modifier: Modifier) {
- Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-  Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
-   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-    Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-    Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-   }
-   BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val style = MaterialTheme.typography.bodyLarge.copy(
-     fontWeight = FontWeight.Medium,
-     fontFeatureSettings = "tnum",
-     lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified,
-     letterSpacing = 0.sp,
-    )
-    val display = if (value == "-0.0") "0.0" else value
-    val template = if (display.substringBefore('.').removePrefix("-").length <= 3) "-888.8"
-     else display.map { if (it.isDigit()) '8' else it }.joinToString("")
-    val bounds = constraints
-    val numberSize = remember(template, bounds, style, measurer) {
-     var low = 1
-     var high = 48
-     while (low < high) {
-      val mid = (low + high + 1) / 2
-      val size = measurer.measure(template, style.copy(fontSize = mid.sp), softWrap = false).size
-      if (size.width <= bounds.maxWidth && size.height <= bounds.maxHeight) low = mid else high = mid - 1
+ Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+  if (replay == null) Box(Modifier.fillMaxWidth().meterGlass()) { TripSummaryLine(d, true) }
+  BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+   // Keep the four group widths identical. Only very narrow hosts need to pan.
+   val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+   val columnWidth = maxOf((maxWidth - 21.dp) / 4, 106.dp * scale)
+   val height = maxOf(maxHeight, 216.dp * scale)
+   Row(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).verticalScroll(rememberScrollState()),
+       horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    @Composable
+    fun group(title: String, labels: List<String>, values: List<String>, units: List<String>, top: @Composable () -> Unit) {
+     Column(Modifier.width(columnWidth).height(height), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Box(Modifier.fillMaxWidth().height(54.dp), contentAlignment = Alignment.Center) { top() }
+      Column(Modifier.weight(1f).fillMaxWidth().meterGlass()) {
+       Text(title, Modifier.padding(horizontal = 9.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
+        color = CmtsColors.Gold, maxLines = 1)
+       labels.forEachIndexed { i, label ->
+        MeterRule()
+        LandscapeValue(label, values[i], units[i], Modifier.weight(1f), speed = title == "GNSS" && i == 0)
+       }
+      }
      }
-     low.sp
     }
-    Text(display, style = style.copy(fontSize = numberSize), softWrap = false, maxLines = 1)
+    group("GNSS", listOf("速度", "高度", "可见/定位"), listOf(d.speed, d.alt, d.satellites), listOf("km/h", "m", "颗")) {
+     if (source != null) source() else Box(Modifier.fillMaxSize().meterGlass(), contentAlignment = Alignment.Center) {
+      Text("历史仪表", style = MaterialTheme.typography.labelLarge)
+     }
+    }
+    group("线加速度", listOf("X · 向前", "Y · 向左", "Z · 向上"), d.accel, List(3) { "m/s²" }) {
+     LandscapeValue("气压", d.pressure, "mbar", Modifier.fillMaxSize().meterGlass())
+    }
+    group(if (d.zeroEnabled) "角速度 · 已归零" else "角速度", listOf("X 轴", "Y 轴", "Z 轴"), d.gyro, List(3) { "°/s" }) {
+     LandscapeValue("水平精度", d.hAcc, "m", Modifier.fillMaxSize().meterGlass())
+    }
+    group(if (d.zeroEnabled) "系统姿态 · 已归零" else "系统姿态", listOf("横滚 X", "俯仰 Y", "偏航 Z"), d.attitude, List(3) { "°" }) {
+     LandscapeValue("垂直精度", d.vAcc, "m", Modifier.fillMaxSize().meterGlass())
+    }
    }
   }
+  DashboardTools(replay, d, showConnection = true)
  }
 }
 
 @Composable
-private fun SpeedModule(d: DashboardModel, modifier: Modifier) {
- Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-  Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-   Text("当前速度 · GNSS", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-   Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text(d.speed, color = MaterialTheme.colorScheme.onSurface,
-     style = MaterialTheme.typography.displayLarge.copy(fontSize = 52.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), maxLines = 1)
-    Text("km/h", modifier = Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.titleSmall,
-     color = MaterialTheme.colorScheme.onSurfaceVariant)
-   }
-   Text(d.gpsStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun DashboardTools(replay: ReplayFrame?, d: DashboardModel, showConnection: Boolean) {
+ var detail by rememberSaveable { mutableStateOf<String?>(null) }
+ Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+  horizontalArrangement = if (showConnection) Arrangement.SpaceBetween else Arrangement.spacedBy(5.dp),
+  verticalAlignment = Alignment.CenterVertically) {
+  if (replay == null) ToolAction("安装校准", Glyph.Tune, { detail = "安装校准" })
+  ToolAction("GNSS 详情", Glyph.Locate, { detail = "GNSS 详情" })
+  if (showConnection) {
+   ToolAction("姿态估算", Glyph.Attitude, { detail = "姿态估算" })
+   RemoteEndpointRow(compact = true)
   }
  }
+ val selected = detail ?: return
+ AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected) }, text = {
+  Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   when (selected) {
+    "安装校准" -> {
+     ZeroButtons(d)
+     Text(d.zeroHint)
+     Text("顶部朝车头、屏幕朝上。X 向前，Y 向左，Z 向上。")
+     Text(d.axisHint)
+     Text(d.attitudeHint)
+    }
+    "GNSS 详情" -> { Text(d.gpsStatus); GnssCard(d) }
+    else -> EstimateDetails(replay)
+   }
+  }
+ }, confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
 }
 
 private data class DashboardModel(
@@ -432,59 +470,9 @@ private fun GnssCard(d: DashboardModel) {
 }
 
 @Composable
-internal fun Gauge(title: String, value: String, unit: String, modifier: Modifier) {
- Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-  Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-   Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
-    val template = if (value.substringBefore('.').removePrefix("-").length <= 3) "-888.8"
-     else value.map { if (it.isDigit()) '8' else it }.joinToString("")
-    val width = constraints.maxWidth
-    val numberSize = remember(template, width, style, measurer) {
-     var size = 26
-     while (size > 12 && measurer.measure(template, style.copy(fontSize = size.sp), softWrap = false).size.width > width) size--
-     size.sp
-    }
-    Text(value, modifier = Modifier.fillMaxWidth(), style = style.copy(fontSize = numberSize), maxLines = 1)
-   }
-   Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-  }
- }
-}
-@Composable
-private fun TripSummaryLine(d: DashboardModel, modifier: Modifier = Modifier) {
- Row(
-  modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 1.dp),
-  horizontalArrangement = Arrangement.SpaceEvenly,
-  verticalAlignment = Alignment.CenterVertically,
- ) {
-  TripSummaryItem("录制时间", d.recordTime)
-  TripSummaryItem("行驶时间", d.moveTime)
-  TripSummaryItem("行驶里程", d.tripDistance, "km")
- }
-}
-
-@Composable
-private fun RowScope.TripSummaryItem(title: String, value: String, unit: String = "") {
- Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-  Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-  Spacer(Modifier.width(6.dp))
-  val shown = if (unit.isNotEmpty() && value != "—") "$value $unit" else value
-  Text(
-   shown,
-   style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
-   color = MaterialTheme.colorScheme.onSurface,
-   maxLines = 1,
-  )
- }
-}
-
-@Composable
 internal fun AttitudeZeroAction() {
  val model = rememberDashboardModel(null)
- TextButton(onClick = model.onZero, enabled = model.canZero) { Text("归零") }
+ TextButton(onClick = model.onZero, enabled = model.canZero, contentPadding = PaddingValues(5.dp)) { Text("归零") }
 }
 
 @Composable
@@ -529,23 +517,20 @@ internal fun AttitudePane(frame: ReplayFrame?, landscape: Boolean = false, histo
 @Composable
 private fun AttitudeCard(side: Boolean, reading: String, modifier: Modifier = Modifier) {
  val angle = reading.toFloatOrNull()
- Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+ Card(modifier, shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
   Column(
    Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
    horizontalAlignment = Alignment.CenterHorizontally,
   ) {
    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    Column(Modifier.weight(1f)) {
-     Text(if (side) "俯仰" else "侧倾", style = MaterialTheme.typography.titleSmall)
-     Text(
-      if (side) "左视图 · 坡度 ${gradeLabel(reading)}" else "正后视图",
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      style = MaterialTheme.typography.labelSmall, maxLines = 1)
-    }
+    Text(if (side) "俯仰" else "侧倾", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
     Text(if (angle == null) "—" else "$reading°", color = MaterialTheme.colorScheme.primary,
      style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
      maxLines = 1)
    }
+   Text(if (side) "左视图 · 坡度 ${gradeLabel(reading)}" else "正后视图",
+    modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant,
+    style = MaterialTheme.typography.labelSmall, maxLines = 1)
    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
     AttitudeDial(side, reading, Modifier.fillMaxHeight().aspectRatio(1f))
    }
@@ -578,7 +563,7 @@ internal fun CompactAttitude(frame: ReplayFrame?, horizontal: Boolean = false, h
    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     val pitch = angles[1]
     val roll = angles[0]
-    Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    Card(Modifier.weight(1f).fillMaxHeight(), shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
      Column(Modifier.fillMaxSize().padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       Text("俯仰 · 左视", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
       AttitudeDial(true, pitch, Modifier.weight(1f).fillMaxWidth())
@@ -587,11 +572,12 @@ internal fun CompactAttitude(frame: ReplayFrame?, horizontal: Boolean = false, h
      }
     }
     GgCard(frame, history, Modifier.weight(1f).fillMaxHeight(), compact = true)
-    Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    Card(Modifier.weight(1f).fillMaxHeight(), shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
      Column(Modifier.fillMaxSize().padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       Text("侧倾 · 后视", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
       AttitudeDial(false, roll, Modifier.weight(1f).fillMaxWidth())
       Text(if (roll == "—") roll else "$roll°", style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
+      Spacer(Modifier.height(18.dp))
      }
     }
    }
@@ -599,23 +585,21 @@ internal fun CompactAttitude(frame: ReplayFrame?, horizontal: Boolean = false, h
    Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
     for (side in listOf(true, false)) {
      val angle = angles[if (side) 1 else 0]
-     Card(Modifier.fillMaxWidth().weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-      Column(Modifier.fillMaxSize().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-       Text(if (side) "俯仰 · 左视" else "侧倾 · 后视", style = MaterialTheme.typography.labelSmall)
-       AttitudeDial(side, angle, Modifier.weight(1f).fillMaxWidth())
-       Text(if (angle == "—") angle else "$angle°", style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
-       if (side) GradeReading(angle)
-      }
+     Card(Modifier.fillMaxWidth().weight(1f), shape = GlassShape, border = GlassRim, colors = CardDefaults.cardColors(containerColor = MeterFill)) {
+       Row(Modifier.fillMaxSize().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        AttitudeDial(side, angle, Modifier.fillMaxHeight().weight(1f))
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(.86f)) {
+         Text(if (side) "俯仰 · 左视" else "侧倾 · 后视", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+         Text(if (angle == "—") angle else "$angle°", style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary, maxLines = 1)
+         if (side) GradeReading(angle)
+        }
+       }
      }
     }
    }
   }
  }
 }
-
-
-
-
 
 internal fun gradeLabel(pitch: String): String {
  val degrees = pitch.toDoubleOrNull()?.takeIf { kotlin.math.abs(it) < 90 } ?: return "—"

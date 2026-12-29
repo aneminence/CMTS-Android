@@ -141,16 +141,18 @@ class UsbDebugActivity : ComponentActivity() {
         else registerReceiver(receiver, filter)
         refresh()
         handler.post(tick)
-        val gold = Color(UsbSerialPorts.GOLD)
+        val gold = CmtsColors.Gold
         setContent {
             CmtsTheme {
-                Surface(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize().cmtsBackdrop(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
                     Column(
                         Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("USB 设备调试", style = MaterialTheme.typography.headlineSmall)
-                        TextButton(onClick = { finish() }) { Text("返回") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("USB 设备调试", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                            ToolAction("返回", Glyph.Back, { finish() }, accent = true)
+                        }
                         if (Live.gnssSource == GnssSource.EXTERNAL) {
                             Text("定位源已选外接 UM982 时，返回后接收会在后台继续。切源请用主界面「定位源」。")
                         }

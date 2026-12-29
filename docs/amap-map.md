@@ -1,6 +1,8 @@
 # 高德地图切换
 
-Google 卫星图保留；地图左侧按钮切换高德标准地图。首次使用需要阅读并同意高德 SDK 隐私政策。地图选择保存在本机。
+点地图上方的图层图标切换 Google 卫星图和高德标准地图。首次使用高德需要阅读并同意高德 SDK 隐私政策。地图选择保存在本机。
+
+高德通过 `TextureMapView` 参与应用内绘制，与卫星图的 Canvas 共用 `blurCoveredMap`。Android 12 及以上在抽屉下方做局部模糊，使用抽屉边缘外的少量像素自然过渡，结果只画在抽屉圆角内。地图按钮、仪表文字在上层绘制。收起抽屉或完全展开仪表时无需模糊。旧系统回退到半透明底色。
 
 Key 从被 git 忽略的 local.properties 中 AMAP_API_KEY 注入 manifest，不写入源码。当前依赖 com.amap.api:3dmap-location-search:11.3.100_loc11.3.101_sea9.8.1，graphics-path 显式升级至 1.1.0。旧 3dmap 坐标已停止更新。
 

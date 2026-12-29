@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmts.mobile.Live
 import com.cmts.mobile.CmtsColors
+import com.cmts.mobile.GlassRim
+import com.cmts.mobile.GlassShape
+import com.cmts.mobile.MeterFill
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -307,8 +310,8 @@ private fun SegmentRow(
     modifier: Modifier = Modifier,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MeterFill),
+        shape = GlassShape, border = GlassRim,
         modifier = modifier,
     ) {
         val header: @Composable () -> Unit = {
@@ -354,11 +357,11 @@ private fun ResultsTable(attempts: List<AttemptSummary>, showTitle: Boolean = tr
         Text("${attempts.size} 项", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+    Card(colors = CardDefaults.cardColors(containerColor = MeterFill),
+        shape = GlassShape, border = GlassRim, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             ResultTableRow("测试时间", "段/类型", "距离", "时间", header = true)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .54f))
             if (attempts.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("暂无成绩", style = MaterialTheme.typography.bodyMedium)
@@ -451,8 +454,8 @@ private fun StatusCard(snap: EngineSnapshot, segments: List<Pair<PerformanceConf
     }
     var expanded by remember { mutableStateOf(false) }
     val indicator = if (segments.isEmpty()) null else "${segments.size} 段 ${if (expanded) "▴" else "▾"}"
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+    Card(colors = CardDefaults.cardColors(containerColor = MeterFill),
+        shape = GlassShape, border = GlassRim, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().clickable(enabled = segments.isNotEmpty()) { expanded = !expanded }
             .heightIn(min = 64.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -491,8 +494,8 @@ private fun QualityBadge(quality: QualityTier) {
 @Composable
 private fun ResultCard(result: PerformanceResult?) {
     if (result == null) return
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+    Card(colors = CardDefaults.cardColors(containerColor = MeterFill),
+        shape = GlassShape, border = GlassRim, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("本组成绩", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -599,7 +602,7 @@ internal fun CompactPerformanceResults(filesDir: File) {
   Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
    if (rows.isEmpty()) Text("暂无成绩", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
    rows.forEach {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = MeterFill, border = GlassRim, shape = GlassShape, modifier = Modifier.fillMaxWidth()) {
      Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       Text(formatSegment(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
